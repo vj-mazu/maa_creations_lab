@@ -26,7 +26,7 @@ export async function GET(req: NextRequest) {
         where,
         skip,
         take: pageSize,
-        orderBy: { createdAt: "desc" },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         select: { id: true, userName: true, action: true, entity: true, entityId: true, summary: true, createdAt: true },
       }),
       prisma.auditLog.count({ where }),

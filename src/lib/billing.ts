@@ -79,7 +79,9 @@ export interface PaymentLike {
  * Invariant: sum(job.paid) + leftover = total paid by the customer.
  */
 export function allocateJobs(jobs: JobLike[], payments: PaymentLike[]) {
-  const ordered = [...jobs].sort((a, b) => a.entryDate.getTime() - b.entryDate.getTime() || a.createdAt.getTime() - b.createdAt.getTime());
+  const ordered = [...jobs].sort(
+    (a, b) => a.entryDate.getTime() - b.entryDate.getTime() || a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  );
   const total = new Map(ordered.map((j) => [j.id, toPaise(j.totalAmount)]));
   const linkedIn = new Map<string, number>();
   let pool = 0;
@@ -117,24 +119,75 @@ export function allocateJobs(jobs: JobLike[], payments: PaymentLike[]) {
   return { byJob, leftover: fromPaise(Math.max(pool, 0)) };
 }
 
-/** Job allocations for every job of the given customers. */
-export async function jobAllocationsForCustomers(db: Db, customerIds: string[]) {
+/**
+ * The same rules as allocateJobs(), computed inside PostgreSQL so it stays fast with
+ * millions of jobs (nothing is shipped to the app except the rows asked for).
+ * Order of jobs inside a customer: date, then time entered, then id (always stable).
+ * It is checked against allocateJobs() by scripts/alloc-parity.mjs.
+ *
+ * Gives a CTE named `alloc` with one row per job of the customers in scope:
+ * id, "customerId", total, used (= linked money counted for this job), paid.
+ */
+export function allocCte(scope: (column: string) => Prisma.Sql) {
+  return Prisma.sql`
+    jl AS (
+      SELECT d.id, d."customerId", d."entryDate", d."createdAt", d."totalAmount" AS total, COALESCE(l.linked, 0) AS linked
+      FROM "DataEntry" d
+      LEFT JOIN (
+        SELECT "entryId", SUM(amount) AS linked FROM "Payment"
+        WHERE "entryId" IS NOT NULL AND ${scope('"customerId"')} GROUP BY "entryId"
+      ) l ON l."entryId" = d.id
+      WHERE ${scope('d."customerId"')}
+    ),
+    gp AS (
+      SELECT "customerId", SUM(amount) AS general FROM "Payment"
+      WHERE "entryId" IS NULL AND ${scope('"customerId"')} GROUP BY "customerId"
+    ),
+    ju AS (
+      SELECT jl.id, jl."customerId", jl."entryDate", jl."createdAt", jl.total,
+             LEAST(jl.linked, jl.total) AS used,
+             jl.linked - LEAST(jl.linked, jl.total) AS overflow,
+             jl.total - LEAST(jl.linked, jl.total) AS open
+      FROM jl
+    ),
+    alloc AS (
+      SELECT x.id, x."customerId", x.total, x.used,
+             x.used + GREATEST(0, LEAST(x.open, x.pool - (x.cum - x.open))) AS paid
+      FROM (
+        SELECT ju.id, ju."customerId", ju.total, ju.used, ju.open,
+               COALESCE(gp.general, 0) + SUM(ju.overflow) OVER (PARTITION BY ju."customerId" COLLATE "C") AS pool,
+               SUM(ju.open) OVER (PARTITION BY ju."customerId" COLLATE "C" ORDER BY ju."entryDate", ju."createdAt", ju.id COLLATE "C"
+                                  ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cum
+        FROM ju LEFT JOIN gp ON gp."customerId" = ju."customerId"
+      ) x
+    )`;
+}
+
+/** scope: only these customers */
+export const inCustomers = (ids: string[]) => (column: string) => Prisma.sql`${Prisma.raw(column)} = ANY(${ids}::text[])`;
+/** scope: every customer */
+export const allCustomers = () => Prisma.sql`TRUE`;
+
+export function toAlloc(total: unknown, paid: unknown, used: unknown): JobAlloc {
+  const t = toPaise(total);
+  const p = toPaise(paid);
+  return {
+    paid: fromPaise(p),
+    pending: fromPaise(t - p),
+    linked: fromPaise(toPaise(used)),
+    status: t - p === 0 ? "PAID" : p > 0 ? "PARTIAL" : "PENDING",
+  };
+}
+
+/** Job allocations of the given customers; `onlyJobIds` limits what is returned (not how it is worked out). */
+export async function jobAllocationsForCustomers(db: Db, customerIds: string[], onlyJobIds?: string[]) {
   const out = new Map<string, JobAlloc>();
-  if (customerIds.length === 0) return out;
-  const [jobs, payments] = await Promise.all([
-    db.dataEntry.findMany({
-      where: { customerId: { in: customerIds } },
-      select: { id: true, customerId: true, entryDate: true, createdAt: true, totalAmount: true },
-    }),
-    db.payment.findMany({ where: { customerId: { in: customerIds } }, select: { customerId: true, amount: true, entryId: true } }),
-  ]);
-  for (const cid of customerIds) {
-    const { byJob } = allocateJobs(
-      jobs.filter((j) => j.customerId === cid),
-      payments.filter((p) => p.customerId === cid)
-    );
-    byJob.forEach((v, k) => out.set(k, v));
-  }
+  if (customerIds.length === 0 || (onlyJobIds && onlyJobIds.length === 0)) return out;
+  const rows = await db.$queryRaw<{ id: string; total: unknown; paid: unknown; used: unknown }[]>(
+    Prisma.sql`WITH ${allocCte(inCustomers(customerIds))}
+      SELECT id, total, paid, used FROM alloc ${onlyJobIds ? Prisma.sql`WHERE id = ANY(${onlyJobIds}::text[])` : Prisma.empty}`
+  );
+  for (const r of rows) out.set(r.id, toAlloc(r.total, r.paid, r.used));
   return out;
 }
 
@@ -206,17 +259,29 @@ export function serializeBill(
   };
 }
 
-/** Allocation for every invoice of the given customers. */
-export async function allocationsForCustomers(db: Db, customerIds: string[]) {
+/** Payment allocation of the given invoices (sum over each invoice's jobs). */
+export async function allocationsForBills(db: Db, billIds: string[]) {
   const out = new Map<string, Allocation>();
-  if (customerIds.length === 0) return out;
-  const [bills, entries, jobs] = await Promise.all([
-    db.bill.findMany({ where: { customerId: { in: customerIds } }, select: { id: true, status: true, totalAmount: true } }),
-    db.dataEntry.findMany({ where: { customerId: { in: customerIds }, billId: { not: null } }, select: { id: true, billId: true } }),
-    jobAllocationsForCustomers(db, customerIds),
-  ]);
-  const jobsOf = new Map<string, string[]>();
-  for (const e of entries) jobsOf.set(e.billId!, [...(jobsOf.get(e.billId!) ?? []), e.id]);
-  for (const b of bills) out.set(b.id, invoiceAllocation(b, jobsOf.get(b.id) ?? [], jobs));
+  if (billIds.length === 0) return out;
+  const bills = await db.bill.findMany({ where: { id: { in: billIds } }, select: { id: true, customerId: true, status: true, totalAmount: true } });
+  const customerIds = [...new Set(bills.map((b) => b.customerId))];
+  const rows = await db.$queryRaw<{ bill_id: string; paid: unknown; used: unknown }[]>(
+    Prisma.sql`WITH ${allocCte(inCustomers(customerIds))}
+      SELECT d."billId" AS bill_id, SUM(a.paid) AS paid, SUM(a.used) AS used
+      FROM alloc a JOIN "DataEntry" d ON d.id = a.id
+      WHERE d."billId" = ANY(${billIds}::text[])
+      GROUP BY d."billId"`
+  );
+  const byBill = new Map(rows.map((r) => [r.bill_id, r]));
+  for (const b of bills) {
+    if (b.status !== BillStatus.ACTIVE) {
+      out.set(b.id, { paid: 0, due: 0, jobAdvance: 0, payStatus: "CANCELLED" });
+      continue;
+    }
+    const r = byBill.get(b.id);
+    const paid = toPaise(r?.paid);
+    const due = toPaise(b.totalAmount) - paid;
+    out.set(b.id, { paid: fromPaise(paid), due: fromPaise(due), jobAdvance: fromPaise(toPaise(r?.used)), payStatus: due === 0 ? "PAID" : paid > 0 ? "PARTIAL" : "PENDING" });
+  }
   return out;
 }

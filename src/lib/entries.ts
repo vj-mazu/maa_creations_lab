@@ -1,4 +1,4 @@
-import { DataEntry, MasterCategory, Prisma } from "@prisma/client";
+import { DataEntry, MasterCategory, Prisma, type PrismaClient } from "@prisma/client";
 import { HttpError, readDayParam, toNum } from "./api-utils";
 import { formatDay, parseDay } from "./dates";
 import { fromPaise, toPaise } from "./money";
@@ -166,34 +166,92 @@ export function entryLines(e: ReturnType<typeof serializeEntry>) {
   return lines;
 }
 
-export function buildEntryWhere(sp: URLSearchParams, search: string) {
-  const where: Prisma.DataEntryWhereInput = {};
-  const customerId = sp.get("customerId");
-  if (customerId) where.customerId = customerId;
-  const from = readDayParam(sp, "from");
-  const to = readDayParam(sp, "to");
-  if (from || to) {
-    where.entryDate = {
-      ...(from ? { gte: parseDay(from) } : {}),
-      ...(to ? { lte: parseDay(to) } : {}),
-    };
-  }
+/** Filters of the jobs list, validated once and used by both the normal and the payment-status query. */
+export interface EntryFilters {
+  customerId?: string;
+  from?: string;
+  to?: string;
+  billed?: "unbilled" | "billed";
+  billId?: string;
+  search: string;
+}
+
+export function readEntryFilters(sp: URLSearchParams, search: string): EntryFilters {
   const billed = sp.get("billed");
-  if (billed === "unbilled") where.billId = null;
-  if (billed === "billed") where.billId = { not: null };
-  const billId = sp.get("billId");
-  if (billId) where.billId = billId;
-  if (search) {
+  return {
+    customerId: sp.get("customerId") || undefined,
+    from: readDayParam(sp, "from"),
+    to: readDayParam(sp, "to"),
+    billed: billed === "unbilled" || billed === "billed" ? billed : undefined,
+    billId: sp.get("billId") || undefined,
+    search,
+  };
+}
+
+/** "job 125" and "125" both find job 125 */
+const jobTerm = (search: string) => search.replace(/^\s*job\s*/i, "");
+export const escapeLike = (s: string) => s.replace(/[\\%_]/g, "\\$&");
+
+/** Customers whose NAME matches (small table), so the big jobs table is searched by customerId, not by a join. */
+export async function customerIdsMatching(db: Prisma.TransactionClient | PrismaClient, search: string) {
+  const rows = await db.customer.findMany({ where: { name: { contains: search, mode: "insensitive" } }, select: { id: true } });
+  return rows.map((r) => r.id);
+}
+
+export async function entryWhere(db: Prisma.TransactionClient | PrismaClient, f: EntryFilters): Promise<Prisma.DataEntryWhereInput> {
+  const where: Prisma.DataEntryWhereInput = {};
+  if (f.customerId) where.customerId = f.customerId;
+  if (f.from || f.to) {
+    where.entryDate = { ...(f.from ? { gte: parseDay(f.from) } : {}), ...(f.to ? { lte: parseDay(f.to) } : {}) };
+  }
+  if (f.billed === "unbilled") where.billId = null;
+  if (f.billed === "billed") where.billId = { not: null };
+  if (f.billId) where.billId = f.billId;
+  if (f.search) {
+    const ids = await customerIdsMatching(db, f.search);
+    const contains = { contains: f.search, mode: "insensitive" as const };
     where.OR = [
-      { customer: { name: { contains: search, mode: "insensitive" } } },
-      { notes: { contains: search, mode: "insensitive" } },
-      { sheetName: { contains: search, mode: "insensitive" } },
-      { coverPageName: { contains: search, mode: "insensitive" } },
-      { specialSheetName: { contains: search, mode: "insensitive" } },
+      ...(ids.length ? [{ customerId: { in: ids } }] : []),
+      { notes: contains },
+      { sheetName: contains },
+      { coverPageName: contains },
+      { specialSheetName: contains },
+      { jobNo: { contains: jobTerm(f.search), mode: "insensitive" as const } },
     ];
-    where.OR.push({ jobNo: { contains: search.replace(/^\s*job\s*/i, ""), mode: "insensitive" } });
   }
   return where;
+}
+
+/**
+ * A plain day as text for raw SQL, cast with ::timestamp. (A JS Date is sent as timestamptz and then shifted by the
+ * database time zone, which silently dropped the first day of every date range.)
+ */
+export function dayText(s: string): string {
+  parseDay(s); // validates YYYY-MM-DD
+  return s;
+}
+
+/** The same filters as SQL conditions on the jobs table aliased `a` (used by the payment-status query). */
+export async function entryFilterSql(db: Prisma.TransactionClient | PrismaClient, f: EntryFilters, a: string) {
+  const col = (c: string) => Prisma.raw(`${a}."${c}"`);
+  const parts: Prisma.Sql[] = [];
+  if (f.customerId) parts.push(Prisma.sql`${col("customerId")} = ${f.customerId}`);
+  if (f.from) parts.push(Prisma.sql`${col("entryDate")} >= ${dayText(f.from)}::timestamp`);
+  if (f.to) parts.push(Prisma.sql`${col("entryDate")} <= ${dayText(f.to)}::timestamp`);
+  if (f.billed === "unbilled") parts.push(Prisma.sql`${col("billId")} IS NULL`);
+  if (f.billed === "billed") parts.push(Prisma.sql`${col("billId")} IS NOT NULL`);
+  if (f.billId) parts.push(Prisma.sql`${col("billId")} = ${f.billId}`);
+  if (f.search) {
+    const ids = await customerIdsMatching(db, f.search);
+    const like = `%${escapeLike(f.search)}%`;
+    const jobLike = `%${escapeLike(jobTerm(f.search))}%`;
+    parts.push(Prisma.sql`(
+      ${ids.length ? Prisma.sql`${col("customerId")} = ANY(${ids}::text[]) OR` : Prisma.empty}
+      ${col("notes")} ILIKE ${like} OR ${col("sheetName")} ILIKE ${like} OR ${col("coverPageName")} ILIKE ${like}
+      OR ${col("specialSheetName")} ILIKE ${like} OR ${col("jobNo")} ILIKE ${jobLike}
+    )`);
+  }
+  return parts.length ? Prisma.join(parts, " AND ") : Prisma.sql`TRUE`;
 }
 
 /** A customer cannot have two jobs with the same job number. */

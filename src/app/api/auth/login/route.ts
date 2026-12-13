@@ -4,6 +4,10 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { SESSION_COOKIE_NAME, signSessionToken } from "@/lib/auth";
 import { handleApiError } from "@/lib/api-utils";
+import { blockedFor, clearFailures, recordFailure } from "@/lib/rate-limit";
+
+// compared against when the email is unknown, so the answer takes as long as for a real user
+const DUMMY_HASH = bcrypt.hashSync("not-a-real-password", 10);
 
 const loginSchema = z.object({
   email: z.string().email(),
@@ -15,24 +19,30 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const { email, password } = loginSchema.parse(body);
 
+    const key = email.toLowerCase().trim();
+    const forwarded = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+    const keys = [`e:${key}`, ...(forwarded ? [`i:${forwarded}`] : [])];
+    const wait = blockedFor(keys);
+    if (wait > 0) {
+      return NextResponse.json(
+        { error: `Too many wrong passwords. Try again in ${Math.ceil(wait / 60)} minute(s).` },
+        { status: 429, headers: { "Retry-After": String(wait) } }
+      );
+    }
+
     const user = await prisma.user.findUnique({
-      where: { email: email.toLowerCase().trim() },
+      where: { email: key },
     });
 
-    if (!user || !user.isActive) {
+    const valid = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
+    if (!user || !user.isActive || !valid) {
+      recordFailure(keys);
       return NextResponse.json(
         { error: "Invalid email or password" },
         { status: 401 }
       );
     }
-
-    const valid = await bcrypt.compare(password, user.passwordHash);
-    if (!valid) {
-      return NextResponse.json(
-        { error: "Invalid email or password" },
-        { status: 401 }
-      );
-    }
+    clearFailures(keys);
 
     const token = await signSessionToken({
       userId: user.id,

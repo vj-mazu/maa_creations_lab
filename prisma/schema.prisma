@@ -1,10 +1,13 @@
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
 }
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
+  url        = env("DATABASE_URL")
+  // trigram indexes make "contains" search fast on millions of rows
+  extensions = [pg_trgm]
 }
 
 enum Role {
@@ -88,7 +91,7 @@ model Customer {
   payments    Payment[]
   bills       Bill[]
 
-  @@index([name])
+  @@index([name, id])
   @@index([isActive, name])
   @@index([phone])
 }
@@ -152,11 +155,17 @@ model DataEntry {
   advances     Payment[]
 
   @@unique([customerId, jobNo])
-  @@index([jobNo])
-  @@index([customerId, entryDate])
+  // the last two keys of the first indexes match the list order (date, time, id) so paging is stable AND fast
+  // totalAmount is the last key on purpose: paid/pending maths and balances are then answered from this index alone
+  @@index([customerId, entryDate, createdAt, id, totalAmount])
   @@index([customerId, billId, entryDate])
   @@index([billId])
-  @@index([entryDate])
+  @@index([entryDate, createdAt, id])
+  @@index([jobNo(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@index([notes(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@index([sheetName(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@index([coverPageName(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@index([specialSheetName(ops: raw("gin_trgm_ops"))], type: Gin)
   @@index([sheetId])
   @@index([coverPageId])
   @@index([specialSheetId])
@@ -181,8 +190,9 @@ model Payment {
   createdBy User?      @relation(fields: [createdById], references: [id], onDelete: SetNull)
 
   @@index([entryId])
-  @@index([customerId, paymentDate])
-  @@index([paymentDate])
+  @@index([customerId, paymentDate, createdAt, id])
+  @@index([customerId, entryId, amount])
+  @@index([paymentDate, createdAt, id])
   @@index([createdById])
 }
 
@@ -201,8 +211,8 @@ model Expenditure {
 
   createdBy User? @relation(fields: [createdById], references: [id], onDelete: SetNull)
 
-  @@index([expenseDate])
-  @@index([category, expenseDate])
+  @@index([expenseDate, createdAt, id])
+  @@index([category, expenseDate, createdAt, id])
   @@index([createdById])
 }
 
@@ -232,7 +242,7 @@ model Bill {
   entries   DataEntry[]
 
   @@index([customerId, status, billDate])
-  @@index([billDate])
+  @@index([billDate, billNo])
 }
 
 model AuditLog {
@@ -248,7 +258,7 @@ model AuditLog {
 
   user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
 
-  @@index([createdAt])
+  @@index([createdAt, id])
   @@index([entity, entityId])
 }
 

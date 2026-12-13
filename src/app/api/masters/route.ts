@@ -33,7 +33,7 @@ export async function GET(req: NextRequest) {
       where.isActive = true;
       const items = await prisma.masterItem.findMany({
         where,
-        orderBy: [{ category: "asc" }, { name: "asc" }],
+        orderBy: [{ category: "asc" }, { name: "asc" }, { id: "asc" }],
       });
       return NextResponse.json({ items, total: items.length });
     }
@@ -43,7 +43,7 @@ export async function GET(req: NextRequest) {
         where,
         skip,
         take: pageSize,
-        orderBy: [{ createdAt: "desc" }],
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       }),
       prisma.masterItem.count({ where }),
     ]);

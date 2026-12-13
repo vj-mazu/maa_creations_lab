@@ -1,17 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
+import { PassThrough, Readable } from "node:stream";
 import { requireAdmin, requireAuth } from "@/lib/auth";
 import { handleApiError, HttpError, readDayParam } from "@/lib/api-utils";
 import { DATASET_ORDER, DATASETS, Filters } from "@/lib/datasets";
-import { buildWorkbook } from "@/lib/excel";
+import { writeWorkbook } from "@/lib/excel";
 import { formatDay, todayIST } from "@/lib/dates";
 import { logAudit } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
 
 /**
- * Excel (.xlsx) download.
- *   ?table=entries|payments|bills|customers|expenses|rates|items   one sheet, all filtered rows
+ * Excel (.xlsx) download — EVERY matching record, streamed (no row limit).
+ *   ?table=entries|payments|bills|customers|expenses|rates|items   one table, all filtered rows
  *   ?table=all                                                      every table, one sheet each (admin)
  * Optional filters: from, to, customerId, search.
+ * If something fails halfway the download is aborted (the browser shows a failed download),
+ * so a half-empty file can never be mistaken for a complete one.
  */
 export async function GET(req: NextRequest) {
   try {
@@ -19,7 +22,7 @@ export async function GET(req: NextRequest) {
     const table = sp.get("table") || "";
     const session = table === "all" ? await requireAdmin() : await requireAuth();
 
-    const filters = {
+    const filters: Filters = {
       from: readDayParam(sp, "from"),
       to: readDayParam(sp, "to"),
       customerId: sp.get("customerId") || undefined,
@@ -31,22 +34,30 @@ export async function GET(req: NextRequest) {
 
     // "All tables" is a full data backup: ignore screen filters so nothing is missed.
     const f: Filters = table === "all" ? {} : filters;
-    const parts = await Promise.all(datasets.map(async (dataset) => ({ dataset, loaded: await dataset.load(f) })));
-
     const range = f.from || f.to ? ` ${f.from ? formatDay(f.from) : "start"} to ${f.to ? formatDay(f.to) : "today"}` : "";
-    const buffer = await buildWorkbook(parts, `Sree Maa Digi Press — exported ${formatDay(todayIST())}${range}`);
+    const subtitle = `Sree Maa Digi Press — exported ${formatDay(todayIST())}${range}`;
 
-    await logAudit(
-      prisma,
-      session,
-      "EXPORT",
-      "Export",
-      null,
-      `Downloaded Excel: ${datasets.map((d) => d.label).join(", ")} (${parts.reduce((s, p) => s + p.loaded.total, 0)} rows)`
-    );
+    const pass = new PassThrough();
+    void (async () => {
+      try {
+        const counts = await writeWorkbook(pass, datasets.map((dataset) => ({ dataset, filters: f })), subtitle);
+        const total = Object.values(counts).reduce((s, n) => s + n, 0);
+        await logAudit(
+          prisma,
+          session,
+          "EXPORT",
+          "Export",
+          null,
+          `Downloaded Excel: ${datasets.map((d) => `${d.label} (${counts[d.key] ?? 0})`).join(", ")} — ${total} rows`
+        );
+      } catch (error) {
+        console.error("Export failed:", error);
+        pass.destroy(error instanceof Error ? error : new Error("Export failed"));
+      }
+    })();
 
     const name = table === "all" ? "SreeMaa_All_Data" : `SreeMaa_${datasets[0].label.replace(/\s+/g, "_")}`;
-    return new NextResponse(new Uint8Array(buffer), {
+    return new NextResponse(Readable.toWeb(pass) as unknown as ReadableStream, {
       headers: {
         "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "Content-Disposition": `attachment; filename="${name}_${todayIST()}.xlsx"`,

@@ -70,7 +70,6 @@ interface EntriesResponse {
   items: (EntryRow & { paid: number; pending: number; status: "PAID" | "PARTIAL" | "PENDING" })[];
   summary: { count: number; totalAmount: number; sheetPages: number; coverPageQty: number; specialSheetQty: number };
   total: number;
-  capped?: boolean;
   totalPages: number;
 }
 type JobItem = EntriesResponse["items"][number];
@@ -429,11 +428,6 @@ export function DataEntryTab() {
               </table>
             </div>
           </>
-        )}
-        {data?.capped && (
-          <div className="px-3 py-2 text-xs bg-amber-50 border-t border-amber-200 text-amber-800">
-            Showing the newest 5,000 jobs only for this Paid / Pending filter. Narrow the dates or pick a customer to see older jobs.
-          </div>
         )}
         {data && (
           <Pagination page={page} totalPages={data.totalPages} total={data.total} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={setPageSize} />

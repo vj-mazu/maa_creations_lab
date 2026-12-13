@@ -15,14 +15,14 @@ export async function GET(_req: NextRequest, context: { params: Promise<{ id: st
       where: { id },
       include: {
         customer: true,
-        entries: { orderBy: [{ entryDate: "asc" }, { createdAt: "asc" }], include: { advances: { select: { amount: true } } } },
+        entries: { orderBy: [{ entryDate: "asc" }, { createdAt: "asc" }, { id: "asc" }], include: { advances: { select: { amount: true } } } },
         createdBy: { select: { name: true } },
       },
     });
     if (!bill) throw new HttpError(404, "Bill not found");
 
     const [jobs, totals, business] = await Promise.all([
-      jobAllocationsForCustomers(prisma, [bill.customerId]),
+      jobAllocationsForCustomers(prisma, [bill.customerId], bill.entries.map((e) => e.id)),
       customerTotals(prisma, bill.customerId),
       getBusiness(prisma),
     ]);

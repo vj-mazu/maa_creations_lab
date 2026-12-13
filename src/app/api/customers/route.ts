@@ -7,6 +7,7 @@ import { handleApiError, parsePagination, toNum, zDay } from "@/lib/api-utils";
 import { parseDay, todayIST } from "@/lib/dates";
 import { BEGINNING_DAY, resolveRates } from "@/lib/rates";
 import { logAudit } from "@/lib/audit";
+import { balanceOverview } from "@/lib/balances";
 
 const rateItemSchema = z.object({
   masterItemId: z.string().min(1),
@@ -43,10 +44,11 @@ interface Row {
 }
 
 const SORTS: Record<string, Prisma.Sql> = {
-  balance: Prisma.sql`balance DESC, name ASC`,
-  name: Prisma.sql`name ASC`,
-  recent: Prisma.sql`GREATEST(COALESCE(last_entry, 'epoch'), COALESCE(last_payment, 'epoch')) DESC, name ASC`,
-  newest: Prisma.sql`"createdAt" DESC`,
+  // every sort ends with id, so customers with the same name / balance / date keep a fixed order between pages
+  balance: Prisma.sql`balance DESC, name ASC, id ASC`,
+  name: Prisma.sql`name ASC, id ASC`,
+  recent: Prisma.sql`GREATEST(COALESCE(last_entry, 'epoch'), COALESCE(last_payment, 'epoch')) DESC, name ASC, id ASC`,
+  newest: Prisma.sql`"createdAt" DESC, id ASC`,
 };
 
 export async function GET(req: NextRequest) {
@@ -59,7 +61,7 @@ export async function GET(req: NextRequest) {
     if (sp.get("all") === "true") {
       const items = await prisma.customer.findMany({
         where: sp.get("includeInactive") === "true" ? {} : { isActive: true },
-        orderBy: { name: "asc" },
+        orderBy: [{ name: "asc" }, { id: "asc" }],
         select: { id: true, name: true, phone: true, isActive: true },
       });
       return NextResponse.json({ items, total: items.length });
@@ -142,22 +144,8 @@ export async function GET(req: NextRequest) {
       currentRates.set(r.customerId, list);
     }
 
-    // Overall summary (all active customers) for the balance screen header
-    const [summary] = await prisma.$queryRaw<
-      { outstanding: Prisma.Decimal | null; advance: Prisma.Decimal | null; unbilled: Prisma.Decimal | null; pending_count: bigint }[]
-    >`
-      WITH b AS (
-        SELECT c.id,
-          COALESCE((SELECT SUM("totalAmount") FROM "DataEntry" d WHERE d."customerId" = c.id), 0)
-          - COALESCE((SELECT SUM(amount) FROM "Payment" p WHERE p."customerId" = c.id), 0) AS balance
-        FROM "Customer" c
-      )
-      SELECT
-        SUM(CASE WHEN balance > 0 THEN balance ELSE 0 END) AS outstanding,
-        SUM(CASE WHEN balance < 0 THEN -balance ELSE 0 END) AS advance,
-        (SELECT SUM("totalAmount") FROM "DataEntry" WHERE "billId" IS NULL) AS unbilled,
-        COUNT(*) FILTER (WHERE balance > 0) AS pending_count
-      FROM b`;
+    // Overall summary (all customers) for the balance screen header — one pass, no per-customer lookups
+    const overview = await balanceOverview(prisma);
 
     return NextResponse.json({
       items: rows.map((r) => ({
@@ -178,10 +166,10 @@ export async function GET(req: NextRequest) {
         rates: (currentRates.get(r.id) ?? []).sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name)),
       })),
       summary: {
-        outstanding: toNum(summary?.outstanding),
-        advance: toNum(summary?.advance),
-        unbilled: toNum(summary?.unbilled),
-        pendingCount: Number(summary?.pending_count ?? 0),
+        outstanding: overview.outstanding,
+        advance: overview.advance,
+        unbilled: overview.unbilled,
+        pendingCount: overview.pendingCount,
       },
       total,
       page,

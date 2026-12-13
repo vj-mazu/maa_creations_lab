@@ -143,8 +143,11 @@ try {
     }
   check("every Excel cell has a border on all 4 sides", bordered);
   check("Excel dates are real dates", ws.getRow(2).getCell(dateCol).value instanceof Date);
-  const exAll = await xlsx("/api/export?table=all");
-  check("full workbook has 7 sheets", exAll.wb.worksheets.length === 7, exAll.wb.worksheets.map((w) => w.name));
+  if (!process.env.SKIP_FULL_EXPORT) {
+    // (skip on huge test databases: the workbook is then too big to load back in memory)
+    const exAll = await xlsx("/api/export?table=all");
+    check("full workbook has 7 sheets", exAll.wb.worksheets.length === 7, exAll.wb.worksheets.map((w) => w.name));
+  }
 
   console.log("7. Advance payment, FIFO status, cancel");
   await api("POST", "/api/payments", { customerId, paymentDate: "2026-03-20", amount: 5000, mode: "UPI" });

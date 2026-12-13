@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/auth";
 import { handleApiError, HttpError, parsePagination, toNum, zDay } from "@/lib/api-utils";
 import { formatDay, parseDay, todayIST } from "@/lib/dates";
-import { allocationsForCustomers, serializeBill } from "@/lib/billing";
+import { allocationsForBills, serializeBill } from "@/lib/billing";
 import { logAudit } from "@/lib/audit";
 import { BEGINNING_DAY } from "@/lib/rates";
 import { billNoLabel, fmtMoney, jobNoLabel } from "@/lib/money";
@@ -44,11 +44,11 @@ export async function GET(req: NextRequest) {
         where,
         skip,
         take: pageSize,
-        orderBy: [{ billDate: "desc" }, { billNo: "desc" }],
+        orderBy: [{ billDate: "desc" }, { billNo: "desc" }, { id: "desc" }],
       }),
       prisma.bill.count({ where }),
     ]);
-    const alloc = await allocationsForCustomers(prisma, [...new Set(bills.map((b) => b.customerId))]);
+    const alloc = await allocationsForBills(prisma, bills.map((b) => b.id));
 
     return NextResponse.json({
       items: bills.map((b) => serializeBill(b, alloc.get(b.id))),
@@ -143,7 +143,7 @@ export async function POST(req: NextRequest) {
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }
     );
 
-    const alloc = await allocationsForCustomers(prisma, [bill.customerId]);
+    const alloc = await allocationsForBills(prisma, [bill.id]);
     return NextResponse.json({ item: serializeBill(bill, alloc.get(bill.id)) }, { status: 201 });
   } catch (error) {
     if (typeof error === "object" && error && "code" in error && (error as { code: string }).code === "P2034") {

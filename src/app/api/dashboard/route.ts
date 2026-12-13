@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
-import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/auth";
 import { handleApiError, toNum } from "@/lib/api-utils";
 import { dayString, parseDay, startOfMonth, todayIST } from "@/lib/dates";
 import { jobAllocationsForCustomers } from "@/lib/billing";
+import { balanceOverview } from "@/lib/balances";
 import { entryInclude, serializeEntry } from "@/lib/entries";
 
 export async function GET() {
@@ -14,7 +14,7 @@ export async function GET() {
     const todayD = parseDay(today);
     const monthD = parseDay(startOfMonth(today));
 
-    const [customerCount, todayAgg, monthAgg, monthPay, todayPay, monthExp, balances, recentEntries, topDue, recentPayments] =
+    const [customerCount, todayAgg, monthAgg, monthPay, todayPay, monthExp, overview, recentEntries, recentPayments] =
       await Promise.all([
         prisma.customer.count({ where: { isActive: true } }),
         prisma.dataEntry.aggregate({ where: { entryDate: todayD }, _sum: { totalAmount: true, sheetPages: true }, _count: true }),
@@ -22,38 +22,20 @@ export async function GET() {
         prisma.payment.aggregate({ where: { paymentDate: { gte: monthD } }, _sum: { amount: true } }),
         prisma.payment.aggregate({ where: { paymentDate: todayD }, _sum: { amount: true } }),
         prisma.expenditure.aggregate({ where: { expenseDate: { gte: monthD } }, _sum: { amount: true } }),
-        prisma.$queryRaw<{ outstanding: Prisma.Decimal | null; advance: Prisma.Decimal | null; unbilled: Prisma.Decimal | null }[]>`
-          WITH b AS (
-            SELECT c.id,
-              COALESCE((SELECT SUM("totalAmount") FROM "DataEntry" d WHERE d."customerId" = c.id), 0)
-              - COALESCE((SELECT SUM(amount) FROM "Payment" p WHERE p."customerId" = c.id), 0) AS balance
-            FROM "Customer" c
-          )
-          SELECT SUM(CASE WHEN balance > 0 THEN balance ELSE 0 END) AS outstanding,
-                 SUM(CASE WHEN balance < 0 THEN -balance ELSE 0 END) AS advance,
-                 (SELECT SUM("totalAmount") FROM "DataEntry" WHERE "billId" IS NULL) AS unbilled
-          FROM b`,
+        balanceOverview(prisma, 5),
         prisma.dataEntry.findMany({
           take: 8,
-          orderBy: [{ entryDate: "desc" }, { createdAt: "desc" }],
+          orderBy: [{ entryDate: "desc" }, { createdAt: "desc" }, { id: "desc" }],
           include: entryInclude,
         }),
-        prisma.$queryRaw<{ id: string; name: string; phone: string | null; balance: Prisma.Decimal }[]>`
-          SELECT c.id, c.name, c.phone,
-            COALESCE((SELECT SUM("totalAmount") FROM "DataEntry" d WHERE d."customerId" = c.id), 0)
-            - COALESCE((SELECT SUM(amount) FROM "Payment" p WHERE p."customerId" = c.id), 0) AS balance
-          FROM "Customer" c
-          ORDER BY balance DESC
-          LIMIT 5`,
         prisma.payment.findMany({
           take: 8,
-          orderBy: [{ paymentDate: "desc" }, { createdAt: "desc" }],
+          orderBy: [{ paymentDate: "desc" }, { createdAt: "desc" }, { id: "desc" }],
           include: { customer: { select: { id: true, name: true } }, entry: { select: { jobNo: true } } },
         }),
       ]);
-    const alloc = await jobAllocationsForCustomers(prisma, [...new Set(recentEntries.map((e) => e.customerId))]);
+    const alloc = await jobAllocationsForCustomers(prisma, [...new Set(recentEntries.map((e) => e.customerId))], recentEntries.map((e) => e.id));
 
-    const b = balances[0];
     const monthReceived = toNum(monthPay._sum.amount);
     const monthExpenditure = toNum(monthExp._sum.amount);
     return NextResponse.json({
@@ -69,9 +51,9 @@ export async function GET() {
         monthReceived,
         monthExpenditure,
         monthNetCash: Math.round((monthReceived - monthExpenditure) * 100) / 100,
-        outstanding: toNum(b?.outstanding),
-        advance: toNum(b?.advance),
-        unbilled: toNum(b?.unbilled),
+        outstanding: overview.outstanding,
+        advance: overview.advance,
+        unbilled: overview.unbilled,
       },
       recentEntries: recentEntries.map((e) => {
         const a = alloc.get(e.id);
@@ -85,9 +67,7 @@ export async function GET() {
         jobNo: p.entry?.jobNo ?? null,
         customer: p.customer,
       })),
-      topDue: topDue
-        .map((c) => ({ id: c.id, name: c.name, phone: c.phone, balance: toNum(c.balance) }))
-        .filter((c) => c.balance > 0),
+      topDue: overview.topDue,
     });
   } catch (error) {
     return handleApiError(error);

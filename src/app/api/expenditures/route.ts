@@ -49,7 +49,7 @@ export async function GET(req: NextRequest) {
         where,
         skip,
         take: pageSize,
-        orderBy: [{ expenseDate: "desc" }, { createdAt: "desc" }],
+        orderBy: [{ expenseDate: "desc" }, { createdAt: "desc" }, { id: "desc" }],
       }),
       prisma.expenditure.count({ where }),
       prisma.expenditure.aggregate({

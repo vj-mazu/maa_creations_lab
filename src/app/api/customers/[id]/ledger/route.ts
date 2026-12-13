@@ -36,12 +36,12 @@ export async function GET(req: NextRequest, context: { params: Promise<{ id: str
         : null,
       prisma.dataEntry.findMany({
         where: { customerId: id, entryDate: range },
-        orderBy: [{ entryDate: "asc" }, { createdAt: "asc" }],
+        orderBy: [{ entryDate: "asc" }, { createdAt: "asc" }, { id: "asc" }],
         include: { bill: { select: { billNo: true } } },
       }),
       prisma.payment.findMany({
         where: { customerId: id, paymentDate: range },
-        orderBy: [{ paymentDate: "asc" }, { createdAt: "asc" }],
+        orderBy: [{ paymentDate: "asc" }, { createdAt: "asc" }, { id: "asc" }],
         include: { entry: { select: { jobNo: true } } },
       }),
     ]);
@@ -102,7 +102,8 @@ export async function GET(req: NextRequest, context: { params: Promise<{ id: str
       (a, b) =>
         a.date.localeCompare(b.date) ||
         (a.type === b.type ? 0 : a.type === "WORK" ? -1 : 1) ||
-        a.createdAt.getTime() - b.createdAt.getTime()
+        a.createdAt.getTime() - b.createdAt.getTime() ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
     );
 
     let run = openingPaise;

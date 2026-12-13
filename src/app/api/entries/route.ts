@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { PaymentMode } from "@prisma/client";
+import { PaymentMode, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/auth";
@@ -11,9 +11,9 @@ import {
   zDay,
 } from "@/lib/api-utils";
 import { parseDay } from "@/lib/dates";
-import { assertJobNoFree, buildEntryData, buildEntryWhere, entryInclude, serializeEntry } from "@/lib/entries";
+import { assertJobNoFree, buildEntryData, entryFilterSql, entryInclude, entryWhere, readEntryFilters, serializeEntry } from "@/lib/entries";
 import { logAudit } from "@/lib/audit";
-import { jobAllocationsForCustomers, type JobAlloc } from "@/lib/billing";
+import { allCustomers, allocCte, inCustomers, jobAllocationsForCustomers, toAlloc, type JobAlloc } from "@/lib/billing";
 import { fmtMoney, jobNoLabel } from "@/lib/money";
 
 const entrySchema = z.object({
@@ -44,55 +44,90 @@ export async function GET(req: NextRequest) {
     await requireAuth();
     const sp = req.nextUrl.searchParams;
     const { page, pageSize, skip, search } = parsePagination(sp);
-    const where = buildEntryWhere(sp, search);
+    const f = readEntryFilters(sp, search);
     const status = sp.get("status"); // PAID | PARTIAL | PENDING (payment status of the job)
-    const orderBy = [{ entryDate: "desc" as const }, { createdAt: "desc" as const }];
+    // date, time entered, then id: a total order, so no job is ever repeated or skipped between pages
+    const orderBy = [{ entryDate: "desc" as const }, { createdAt: "desc" as const }, { id: "desc" as const }];
 
     let items;
     let total: number;
     let alloc: Map<string, JobAlloc>;
-    let matchedIds: string[] | null = null; // every job matching the payment-status filter (all pages)
-    let capped = false;
-    if (status === "PAID" || status === "PARTIAL" || status === "PENDING") {
-      // Payment status is calculated, so filter in memory (capped).
-      const all = await prisma.dataEntry.findMany({ where, orderBy, take: 5001, select: { id: true, customerId: true } });
-      capped = all.length > 5000;
-      if (capped) all.pop();
-      alloc = await jobAllocationsForCustomers(prisma, [...new Set(all.map((e) => e.customerId))]);
-      const ids = all.filter((e) => alloc.get(e.id)?.status === status).map((e) => e.id);
-      matchedIds = ids;
-      total = ids.length;
-      const pageIds = ids.slice(skip, skip + pageSize);
-      const rows = await prisma.dataEntry.findMany({ where: { id: { in: pageIds } }, include: entryInclude });
-      items = pageIds.map((id) => rows.find((r) => r.id === id)!).filter(Boolean);
-    } else {
-      [items, total] = await Promise.all([
-        prisma.dataEntry.findMany({ where, skip, take: pageSize, orderBy, include: entryInclude }),
-        prisma.dataEntry.count({ where }),
-      ]);
-      alloc = await jobAllocationsForCustomers(prisma, [...new Set(items.map((e) => e.customerId))]);
-    }
+    let summary: { totalAmount: number; sheetPages: number; coverPageQty: number; specialSheetQty: number };
 
-    const agg = await prisma.dataEntry.aggregate({
-      where: matchedIds ? { id: { in: matchedIds } } : where,
-      _sum: { totalAmount: true, sheetPages: true, coverPageQty: true, specialSheetQty: true },
-    });
+    if (status === "PAID" || status === "PARTIAL" || status === "PENDING") {
+      // Payment status is worked out in the database for EVERY matching job (no cap), then paged.
+      const cond = await entryFilterSql(prisma, f, "d");
+      const scope = f.customerId
+        ? inCustomers([f.customerId])
+        : f.from || f.to || f.billed || f.billId || f.search
+          ? (c: string) => Prisma.sql`${Prisma.raw(c)} IN (SELECT d."customerId" FROM "DataEntry" d WHERE ${cond})`
+          : allCustomers;
+      const statusCond =
+        status === "PAID"
+          ? Prisma.sql`a.total - a.paid = 0`
+          : status === "PARTIAL"
+            ? Prisma.sql`a.paid > 0 AND a.total - a.paid <> 0`
+            : Prisma.sql`a.paid = 0 AND a.total <> 0`;
+      type Row = { id: string; total: unknown; paid: unknown; used: unknown; n: bigint; s_total: unknown; s_pages: bigint | null; s_cover: bigint | null; s_special: bigint | null };
+      // big sorts/joins over every job: give this one query enough memory and hash joins
+      const query = (limit: number, offset: number) =>
+        prisma.$transaction(async (tx) => {
+          await tx.$executeRawUnsafe("SET LOCAL work_mem = '256MB'");
+          await tx.$executeRawUnsafe("SET LOCAL enable_nestloop = off");
+          return tx.$queryRaw<Row[]>(Prisma.sql`
+          WITH ${allocCte(scope)},
+          matched AS MATERIALIZED (
+            SELECT d.id, d."entryDate", d."createdAt", d."totalAmount", d."sheetPages", d."coverPageQty", d."specialSheetQty", a.total, a.paid, a.used
+            FROM "DataEntry" d JOIN alloc a ON a.id = d.id
+            WHERE ${cond} AND ${statusCond}
+          )
+          SELECT id, total, paid, used, COUNT(*) OVER () AS n, SUM("totalAmount") OVER () AS s_total,
+                 SUM("sheetPages") OVER () AS s_pages, SUM("coverPageQty") OVER () AS s_cover, SUM("specialSheetQty") OVER () AS s_special
+          FROM matched ORDER BY "entryDate" DESC, "createdAt" DESC, id DESC LIMIT ${limit} OFFSET ${offset}`);
+        }, { timeout: 300000, maxWait: 60000 });
+      let rows = await query(pageSize, skip);
+      let totals = rows[0];
+      if (!totals && skip > 0) totals = (await query(1, 0))[0]; // page past the end: still report the real totals
+      total = totals ? Number(totals.n) : 0;
+      summary = {
+        totalAmount: toNum(totals?.s_total),
+        sheetPages: Number(totals?.s_pages ?? 0),
+        coverPageQty: Number(totals?.s_cover ?? 0),
+        specialSheetQty: Number(totals?.s_special ?? 0),
+      };
+      const found = await prisma.dataEntry.findMany({ where: { id: { in: rows.map((r) => r.id) } }, include: entryInclude });
+      const byId = new Map(found.map((e) => [e.id, e]));
+      items = rows.map((r) => byId.get(r.id)!).filter(Boolean);
+      alloc = new Map(rows.map((r) => [r.id, toAlloc(r.total, r.paid, r.used)]));
+      rows = [];
+    } else {
+      const where = await entryWhere(prisma, f);
+      const [list, agg] = await Promise.all([
+        prisma.dataEntry.findMany({ where, skip, take: pageSize, orderBy, include: entryInclude }),
+        prisma.dataEntry.aggregate({ where, _count: true, _sum: { totalAmount: true, sheetPages: true, coverPageQty: true, specialSheetQty: true } }),
+      ]);
+      items = list;
+      total = agg._count;
+      summary = {
+        totalAmount: toNum(agg._sum.totalAmount),
+        sheetPages: agg._sum.sheetPages ?? 0,
+        coverPageQty: agg._sum.coverPageQty ?? 0,
+        specialSheetQty: agg._sum.specialSheetQty ?? 0,
+      };
+      alloc = await jobAllocationsForCustomers(
+        prisma,
+        [...new Set(items.map((e) => e.customerId))],
+        items.map((e) => e.id)
+      );
+    }
 
     return NextResponse.json({
       items: items.map((e) => {
         const a = alloc.get(e.id);
         return { ...serializeEntry(e), paid: a?.paid ?? 0, pending: a?.pending ?? toNum(e.totalAmount), status: a?.status ?? "PENDING" };
       }),
-      summary: {
-        count: total,
-        totalAmount: toNum(agg._sum.totalAmount),
-        sheetPages: agg._sum.sheetPages ?? 0,
-        coverPageQty: agg._sum.coverPageQty ?? 0,
-        specialSheetQty: agg._sum.specialSheetQty ?? 0,
-      },
+      summary: { count: total, ...summary },
       total,
-      /** true when a payment-status filter looked at only the newest 5000 jobs */
-      capped,
       page,
       pageSize,
       totalPages: Math.max(1, Math.ceil(total / pageSize)),
