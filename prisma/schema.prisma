@@ -1,0 +1,267 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  STAFF
+}
+
+enum MasterCategory {
+  SHEET
+  COVER_PAGE
+  SPECIAL_SHEET
+}
+
+enum BillStatus {
+  ACTIVE
+  CANCELLED
+}
+
+enum PaymentMode {
+  CASH
+  PHONEPE
+  UPI
+  BANK_TRANSFER
+  CHEQUE
+  OTHER
+}
+
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  role         Role     @default(STAFF)
+  isActive     Boolean  @default(true)
+  /// true until the user sets their own password (new accounts, default admin)
+  mustChangePassword Boolean @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  dataEntries  DataEntry[]
+  payments     Payment[]
+  expenditures Expenditure[]
+  bills        Bill[]
+  auditLogs    AuditLog[]
+
+  @@index([email])
+  @@index([role, isActive])
+}
+
+model MasterItem {
+  id        String         @id @default(cuid())
+  category  MasterCategory
+  name      String
+  isActive  Boolean        @default(true)
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  customerRates       CustomerRate[]
+  sheetEntries        DataEntry[]    @relation("SheetMaster")
+  coverPageEntries    DataEntry[]    @relation("CoverPageMaster")
+  specialSheetEntries DataEntry[]    @relation("SpecialSheetMaster")
+
+  @@unique([category, name])
+  @@index([category, isActive, name])
+}
+
+model Customer {
+  id        String   @id @default(cuid())
+  name      String
+  phone     String?
+  email     String?
+  address   String?
+  gstNumber String?
+  notes     String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  rates       CustomerRate[]
+  dataEntries DataEntry[]
+  payments    Payment[]
+  bills       Bill[]
+
+  @@index([name])
+  @@index([isActive, name])
+  @@index([phone])
+}
+
+model CustomerRate {
+  id            String   @id @default(cuid())
+  customerId    String
+  masterItemId  String
+  rate          Decimal  @db.Decimal(12, 2)
+  /// Rate applies to entries dated on or after this day (UTC midnight of the calendar day)
+  effectiveFrom DateTime @default(dbgenerated("'2000-01-01 00:00:00'::timestamp without time zone"))
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  customer   Customer   @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  masterItem MasterItem @relation(fields: [masterItemId], references: [id], onDelete: Restrict)
+
+  @@unique([customerId, masterItemId, effectiveFrom])
+  @@index([customerId, masterItemId, effectiveFrom])
+  @@index([masterItemId])
+}
+
+model DataEntry {
+  id         String   @id @default(cuid())
+  /** typed by the user (their own job / album number), unique per customer */
+  jobNo      String
+  entryDate  DateTime @default(now())
+  customerId String
+
+  sheetId     String?
+  sheetName   String?
+  sheetPages  Int     @default(0)
+  sheetRate   Decimal @default(0) @db.Decimal(12, 2)
+  sheetAmount Decimal @default(0) @db.Decimal(12, 2)
+
+  coverPageId     String?
+  coverPageName   String?
+  coverPageQty    Int     @default(0)
+  coverPageRate   Decimal @default(0) @db.Decimal(12, 2)
+  coverPageAmount Decimal @default(0) @db.Decimal(12, 2)
+
+  specialSheetId     String?
+  specialSheetName   String?
+  specialSheetQty    Int     @default(0)
+  specialSheetRate   Decimal @default(0) @db.Decimal(12, 2)
+  specialSheetAmount Decimal @default(0) @db.Decimal(12, 2)
+
+  totalAmount Decimal  @db.Decimal(12, 2)
+  notes       String?
+  billId      String?
+  createdById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  customer     Customer    @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  sheet        MasterItem? @relation("SheetMaster", fields: [sheetId], references: [id], onDelete: Restrict)
+  coverPage    MasterItem? @relation("CoverPageMaster", fields: [coverPageId], references: [id], onDelete: Restrict)
+  specialSheet MasterItem? @relation("SpecialSheetMaster", fields: [specialSheetId], references: [id], onDelete: Restrict)
+  bill         Bill?       @relation(fields: [billId], references: [id], onDelete: Restrict)
+  createdBy    User?       @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  advances     Payment[]
+
+  @@unique([customerId, jobNo])
+  @@index([jobNo])
+  @@index([customerId, entryDate])
+  @@index([customerId, billId, entryDate])
+  @@index([billId])
+  @@index([entryDate])
+  @@index([sheetId])
+  @@index([coverPageId])
+  @@index([specialSheetId])
+  @@index([createdById])
+}
+
+model Payment {
+  id          String      @id @default(cuid())
+  customerId  String
+  paymentDate DateTime    @default(now())
+  amount      Decimal     @db.Decimal(12, 2)
+  mode        PaymentMode @default(CASH)
+  reference   String?
+  notes       String?
+  entryId     String?
+  createdById String?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  customer  Customer   @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  entry     DataEntry? @relation(fields: [entryId], references: [id], onDelete: SetNull)
+  createdBy User?      @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([entryId])
+  @@index([customerId, paymentDate])
+  @@index([paymentDate])
+  @@index([createdById])
+}
+
+model Expenditure {
+  id          String      @id @default(cuid())
+  expenseDate DateTime    @default(now())
+  title       String
+  category    String
+  amount      Decimal     @db.Decimal(12, 2)
+  mode        PaymentMode @default(CASH)
+  vendor      String?
+  notes       String?
+  createdById String?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  createdBy User? @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([expenseDate])
+  @@index([category, expenseDate])
+  @@index([createdById])
+}
+
+model Bill {
+  id           String     @id @default(cuid())
+  billNo       Int        @unique @default(autoincrement())
+  customerId   String
+  customerName String
+  billDate     DateTime
+  fromDate     DateTime
+  toDate       DateTime
+  totalPages   Int        @default(0)
+  totalAmount  Decimal    @db.Decimal(12, 2)
+  /// GST % that was included in the rates when this invoice was made (0 = no GST breakup)
+  gstRate      Decimal    @default(0) @db.Decimal(5, 2)
+  entryCount   Int        @default(0)
+  status       BillStatus @default(ACTIVE)
+  notes        String?
+  cancelledAt  DateTime?
+  cancelReason String?
+  createdById  String?
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  customer  Customer    @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  createdBy User?       @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  entries   DataEntry[]
+
+  @@index([customerId, status, billDate])
+  @@index([billDate])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  userName  String
+  action    String
+  entity    String
+  entityId  String?
+  summary   String
+  details   Json?
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([entity, entityId])
+}
+
+/// The shop's own details, printed on every invoice / statement. One row (id "main").
+model BusinessProfile {
+  id        String   @id @default("main")
+  name      String   @default("SREE MAA DIGI PRESS")
+  tagline   String   @default("Printing & Digital Services")
+  address   String?
+  phone     String?
+  email     String?
+  gstNumber String?
+  /// GST % already included in your rates; invoices then show the taxable value + CGST/SGST. 0 = off.
+  gstRate   Decimal  @default(0) @db.Decimal(5, 2)
+  updatedAt DateTime @updatedAt
+}
