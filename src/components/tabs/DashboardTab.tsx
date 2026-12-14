@@ -1,11 +1,12 @@
 "use client";
 
 import React from "react";
-import { AlertCircle, ArrowRight, ClipboardList, FileClock, IndianRupee, Plus, TrendingUp, Users, Wallet } from "lucide-react";
-import { Button, Card, ErrorBox, grid, PayStatusBadge, Skeleton, Stat } from "@/components/ui/kit";
+import { AlertCircle, ArrowRight, ClipboardList, FileClock, FileText, IndianRupee, Plus, TrendingUp, Users, Wallet } from "lucide-react";
+import { Button, Card, ErrorBox, grid, PayStatusBadge, Sheet, Skeleton, Stat, useToast } from "@/components/ui/kit";
 import { useNav, useUser } from "@/components/user-context";
 import { useApi } from "@/lib/client";
-import { formatDay } from "@/lib/dates";
+import { formatDay, localToday } from "@/lib/dates";
+import { downloadMonthlyPdf } from "@/lib/pdf-monthly";
 import { fmtMoney, fmtMoneyShort, jobNoLabel } from "@/lib/money";
 import { modeLabel } from "./job-shared";
 
@@ -53,6 +54,7 @@ export function DashboardTab() {
   const { data, error, loading, reload } = useApi<DashboardData>("/api/dashboard");
   const user = useUser();
   const nav = useNav();
+  const [reportOpen, setReportOpen] = React.useState(false);
   const k = data?.kpis;
 
   const head = (title: string, tab: string) => (
@@ -74,7 +76,7 @@ export function DashboardTab() {
             {user ? ` · Welcome, ${user.name.split(" ")[0]}` : ""}
           </p>
         </div>
-        <div className="grid grid-cols-3 sm:flex gap-2">
+        <div className="grid grid-cols-2 sm:flex gap-2">
           <Button onClick={() => nav({ tab: "entries" })}>
             <Plus className="w-4 h-4" /> New job
           </Button>
@@ -83,6 +85,9 @@ export function DashboardTab() {
           </Button>
           <Button variant="secondary" onClick={() => nav({ tab: "balance" })}>
             <Users className="w-4 h-4" /> Accounts
+          </Button>
+          <Button variant="secondary" onClick={() => setReportOpen(true)}>
+            <FileText className="w-4 h-4" /> Monthly PDF
           </Button>
         </div>
       </div>
@@ -205,6 +210,88 @@ export function DashboardTab() {
           )}
         </>
       )}
+      {reportOpen && <MonthlyReportSheet onClose={() => setReportOpen(false)} />}
     </div>
+  );
+}
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/** Pick a month and download its full record as one PDF (a safety copy of the month). */
+function MonthlyReportSheet({ onClose }: { onClose: () => void }) {
+  const toast = useToast();
+  const today = localToday();
+  const thisYear = Number(today.slice(0, 4));
+  const thisMonth = Number(today.slice(5, 7));
+  const [year, setYear] = React.useState(thisYear);
+  const [month, setMonth] = React.useState(thisMonth);
+  const [busy, setBusy] = React.useState(false);
+  const future = year > thisYear || (year === thisYear && month > thisMonth);
+  const years = Array.from({ length: 8 }, (_, i) => thisYear - i);
+
+  function pick(offset: number) {
+    const d = new Date(Date.UTC(thisYear, thisMonth - 1 + offset, 1));
+    setYear(d.getUTCFullYear());
+    setMonth(d.getUTCMonth() + 1);
+  }
+
+  async function go() {
+    setBusy(true);
+    try {
+      await downloadMonthlyPdf(`${year}-${String(month).padStart(2, "0")}`);
+      toast("Monthly report downloaded");
+      onClose();
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const field = "h-11 sm:h-9 w-full rounded-md border border-slate-300 bg-white px-2.5 text-sm";
+  return (
+    <Sheet open onClose={onClose} title="Monthly report (PDF)" subtitle="Every job, payment, invoice and expense of the month, with customer balances at month end. Keep it as a safety copy.">
+      <div className="space-y-4">
+        <div className="flex gap-2">
+          <Button size="sm" variant="secondary" onClick={() => pick(0)}>
+            This month
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => pick(-1)}>
+            Last month
+          </Button>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Month</label>
+            <select value={month} onChange={(e) => setMonth(Number(e.target.value))} className={field}>
+              {MONTHS.map((m, i) => (
+                <option key={m} value={i + 1}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Year</label>
+            <select value={year} onChange={(e) => setYear(Number(e.target.value))} className={field}>
+              {years.map((y) => (
+                <option key={y} value={y}>
+                  {y}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        {future && <div className="text-xs text-rose-600">That month has not started yet. Choose this month or an earlier one.</div>}
+        <div className="flex justify-end gap-2 pt-1">
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button loading={busy} disabled={future} onClick={go}>
+            <FileText className="w-4 h-4" /> Download PDF
+          </Button>
+        </div>
+      </div>
+    </Sheet>
   );
 }

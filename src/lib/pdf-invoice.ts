@@ -4,20 +4,20 @@ import { formatDay } from "./dates";
 import { amountInWords, billNoLabel, gstSplit, jobNoLabel } from "./money";
 import { DEFAULT_BUSINESS, type Business } from "./business";
 
-type RGB = [number, number, number];
-const NAVY: RGB = [10, 22, 40];
-const BLUE: RGB = [37, 99, 235];
-const INK: RGB = [15, 23, 42];
-const GREY: RGB = [100, 116, 139];
-const LINE: RGB = [203, 213, 225];
-const SOFT: RGB = [241, 245, 249];
-const GREEN: RGB = [4, 120, 87];
-const RED: RGB = [185, 28, 28];
-const AMBER: RGB = [180, 83, 9];
+export type RGB = [number, number, number];
+export const NAVY: RGB = [10, 22, 40];
+export const BLUE: RGB = [37, 99, 235];
+export const INK: RGB = [15, 23, 42];
+export const GREY: RGB = [100, 116, 139];
+export const LINE: RGB = [203, 213, 225];
+export const SOFT: RGB = [241, 245, 249];
+export const GREEN: RGB = [4, 120, 87];
+export const RED: RGB = [185, 28, 28];
+export const AMBER: RGB = [180, 83, 9];
 
 let logoCache: Promise<string | undefined> | undefined;
 /** The logo as a small round JPEG (keeps the PDF light). Missing logo → no logo. */
-function loadLogo() {
+export function loadLogo() {
   logoCache ??= new Promise<string | undefined>((resolve) => {
     const img = new Image();
     img.onload = () => {
@@ -105,11 +105,11 @@ export interface StatementPdfData {
 }
 
 /** jsPDF core fonts have no ₹ glyph, so use "Rs." in PDFs. */
-function rs(n: number): string {
+export function rs(n: number): string {
   const sign = n < 0 ? "-" : "";
   return `${sign}Rs. ${Math.abs(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
-function num(n: number) {
+export function num(n: number) {
   return Math.abs(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 function balanceText(n: number) {
@@ -119,17 +119,21 @@ function balanceText(n: number) {
 }
 
 /** Letterhead: logo and business name on the left, document title and details on the right. */
-function header(doc: jsPDF, title: string, details: [string, string][], logo: string | undefined, biz: Business) {
+export function header(doc: jsPDF, title: string, details: [string, string][], logo: string | undefined, biz: Business) {
   doc.setFillColor(...NAVY);
   doc.rect(0, 0, 210, 4, "F");
   const x = logo ? 38 : 14;
   if (logo) doc.addImage(logo, "JPEG", 14, 11, 20, 20);
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(18);
+  let nameSize = 18;
+  doc.setFontSize(nameSize);
+  while (nameSize > 10 && doc.getTextWidth(biz.name) > 118 - x) doc.setFontSize((nameSize -= 0.5));
   doc.setTextColor(...NAVY);
   doc.text(biz.name, x, 20);
   doc.setFont("helvetica", "normal");
-  doc.setFontSize(9.5);
+  let tagSize = 9.5;
+  doc.setFontSize(tagSize);
+  while (tagSize > 6.5 && doc.getTextWidth(biz.tagline) > 118 - x) doc.setFontSize((tagSize -= 0.5));
   doc.setTextColor(...GREY);
   doc.text(biz.tagline, x, 26);
   // address / phone / email / GSTIN under the tagline
@@ -141,7 +145,7 @@ function header(doc: jsPDF, title: string, details: [string, string][], logo: st
   doc.setFontSize(8.5);
   let cy = 31;
   for (const l of contact) {
-    for (const w of doc.splitTextToSize(l, 100) as string[]) {
+    for (const w of doc.splitTextToSize(l, 118 - x) as string[]) {
       doc.text(w, x, cy);
       cy += 4;
     }
@@ -198,7 +202,7 @@ function customerBlock(doc: jsPDF, c: PdfCustomer, y: number) {
   return yy;
 }
 
-function footer(doc: jsPDF, biz: Business) {
+export function footer(doc: jsPDF, biz: Business) {
   const pages = doc.getNumberOfPages();
   for (let i = 1; i <= pages; i++) {
     doc.setPage(i);
@@ -233,7 +237,7 @@ function summaryBox(doc: jsPDF, y: number, rows: [string, string, boolean?][]) {
   return y + h;
 }
 
-function safeName(s: string) {
+export function safeName(s: string) {
   return s.replace(/[^\w-]+/g, "_").slice(0, 40);
 }
 
