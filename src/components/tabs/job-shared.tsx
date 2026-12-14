@@ -110,6 +110,7 @@ function RecordPaymentBody({
     const owner = job?.customerId ?? person?.id;
     if (!owner) return setErr("Select a pending job.");
     if (!(amt > 0)) return setErr("Enter an amount greater than 0.");
+    if (job && extra > 0) return setErr(`${fmtMoney(amt)} is more than the ${fmtMoney(job.pending)} pending for ${jobNoLabel(job.jobNo)}. Enter ${fmtMoney(job.pending)} or less.`);
     setSaving(true);
     try {
       await mutate(
@@ -213,7 +214,7 @@ function RecordPaymentBody({
             <input type="date" required value={form.paymentDate} max={localToday()} onChange={(e) => setForm({ ...form, paymentDate: e.target.value })} className={inputCls} />
           </div>
         </div>
-        {extra > 0 && <div className="text-[11px] text-slate-500">{fmtMoney(extra)} extra will be used for this customer&apos;s next pending job.</div>}
+        {extra > 0 && job && <div className="text-[11px] font-medium text-rose-600">More than the {fmtMoney(job.pending)} pending for this job. Enter {fmtMoney(job.pending)} or less.</div>}
 
         <div className="grid grid-cols-2 gap-3">
           <div>

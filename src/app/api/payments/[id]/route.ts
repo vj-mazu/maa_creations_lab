@@ -6,6 +6,7 @@ import { requireAdmin } from "@/lib/auth";
 import { handleApiError, HttpError, toNum, zDay } from "@/lib/api-utils";
 import { dayString, parseDay } from "@/lib/dates";
 import { logAudit } from "@/lib/audit";
+import { assertWithinJobPending } from "@/lib/billing";
 import { fmtMoney } from "@/lib/money";
 
 const updatePaymentSchema = z.object({
@@ -26,6 +27,12 @@ export async function PATCH(req: NextRequest, context: { params: Promise<{ id: s
     const payment = await prisma.$transaction(async (tx) => {
       const before = await tx.payment.findUnique({ where: { id }, include: { customer: { select: { name: true } } } });
       if (!before) throw new HttpError(404, "Payment not found");
+      if (parsed.amount !== undefined && before.entryId) {
+        // take this payment out of the maths first, so a correction is not counted against itself
+        await tx.payment.update({ where: { id }, data: { amount: 0 } });
+        const job = await tx.dataEntry.findUnique({ where: { id: before.entryId }, select: { jobNo: true } });
+        await assertWithinJobPending(tx, before.customerId, before.entryId, job?.jobNo ?? "", parsed.amount);
+      }
       const data: Record<string, unknown> = {};
       if (parsed.paymentDate !== undefined) data.paymentDate = parseDay(parsed.paymentDate);
       if (parsed.amount !== undefined) data.amount = Math.round(parsed.amount * 100) / 100;

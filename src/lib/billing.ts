@@ -2,7 +2,8 @@ import { BillStatus, Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { toNum } from "./api-utils";
 import { dayString } from "./dates";
-import { fromPaise, toPaise } from "./money";
+import { fmtMoney, fromPaise, jobNoLabel, toPaise } from "./money";
+import { HttpError } from "./api-utils";
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
@@ -189,6 +190,25 @@ export async function jobAllocationsForCustomers(db: Db, customerIds: string[], 
   );
   for (const r of rows) out.set(r.id, toAlloc(r.total, r.paid, r.used));
   return out;
+}
+
+/**
+ * A payment given for a job can never be more than what is still pending on that job.
+ * Call it inside the transaction, BEFORE the payment is saved (when correcting a payment, with that payment
+ * already set to 0, so it is not counted against itself).
+ */
+export async function assertWithinJobPending(db: Db, customerId: string, jobId: string, jobNo: string, amount: number) {
+  const a = (await jobAllocationsForCustomers(db, [customerId], [jobId])).get(jobId);
+  if (!a) throw new HttpError(404, "Job not found");
+  const pendingPaise = toPaise(a.pending);
+  if (toPaise(amount) > pendingPaise) {
+    throw new HttpError(
+      400,
+      pendingPaise === 0
+        ? `${jobNoLabel(jobNo)} is already fully paid. Nothing more can be paid for it.`
+        : `${fmtMoney(amount)} is more than the ${fmtMoney(fromPaise(pendingPaise))} still pending on ${jobNoLabel(jobNo)}. Enter ${fmtMoney(fromPaise(pendingPaise))} or less.`
+    );
+  }
 }
 
 export interface Allocation {

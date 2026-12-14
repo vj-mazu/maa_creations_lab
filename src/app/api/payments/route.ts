@@ -6,6 +6,7 @@ import { requireAuth } from "@/lib/auth";
 import { handleApiError, HttpError, parsePagination, readDayParam, toNum, zDay } from "@/lib/api-utils";
 import { dayString, parseDay, todayIST } from "@/lib/dates";
 import { dayText } from "@/lib/entries";
+import { assertWithinJobPending } from "@/lib/billing";
 import { logAudit } from "@/lib/audit";
 import { escapeLike } from "@/lib/entries";
 import { fmtMoney, jobNoLabel } from "@/lib/money";
@@ -112,6 +113,7 @@ export async function POST(req: NextRequest) {
         if (!e) throw new HttpError(404, "Job not found");
         if (e.customerId !== customer.id) throw new HttpError(400, "That job belongs to another customer.");
         job = { id: e.id, jobNo: e.jobNo };
+        await assertWithinJobPending(tx, customer.id, e.id, e.jobNo, parsed.amount);
       }
       const p = await tx.payment.create({
         data: {

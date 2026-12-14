@@ -13,7 +13,7 @@ import {
 import { parseDay } from "@/lib/dates";
 import { assertJobNoFree, buildEntryData, entryFilterSql, entryInclude, entryWhere, readEntryFilters, serializeEntry } from "@/lib/entries";
 import { logAudit } from "@/lib/audit";
-import { allCustomers, allocCte, inCustomers, jobAllocationsForCustomers, toAlloc, type JobAlloc } from "@/lib/billing";
+import { allCustomers, allocCte, assertWithinJobPending, inCustomers, jobAllocationsForCustomers, toAlloc, type JobAlloc } from "@/lib/billing";
 import { fmtMoney, jobNoLabel } from "@/lib/money";
 
 const entrySchema = z.object({
@@ -180,6 +180,7 @@ export async function POST(req: NextRequest) {
       );
       if (parsed.advance) {
         const amount = Math.round(parsed.advance.amount * 100) / 100;
+        await assertWithinJobPending(tx, customer.id, created.id, created.jobNo, amount);
         const pay = await tx.payment.create({
           data: {
             customerId: customer.id,

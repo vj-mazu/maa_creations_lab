@@ -630,6 +630,7 @@ function EntryFormBody({
     if (nothing) return setErr("Select at least one item.");
     if (noQty.length) return setErr(`Enter ${noQty[0].slot.unit} for ${noQty[0].slot.label.toLowerCase()}.`);
     if (advAmt < 0 || (form.advance !== "" && !(advAmt > 0))) return setErr("Advance must be more than 0, or leave it empty.");
+    if (!editing && advAmt > totalPaise) return setErr(`Advance ${fmtMoney(advAmt / 100)} is more than the job total ${fmtMoney(totalPaise / 100)}.`);
     if (missing.length) return setErr(`No rate set for ${missing[0].slot.label.toLowerCase()} on this date. Add it in Customers & Rates.`);
     setSaving(true);
     try {

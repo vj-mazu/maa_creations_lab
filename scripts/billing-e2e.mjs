@@ -198,32 +198,51 @@ try {
   }
 
   console.log("10. Job number & advance");
-  const balBefore = (await api("GET", `/api/customers/${customerId}`)).data.item.balance;
-  const adv1 = await api("POST", "/api/entries", { jobNo: "125", entryDate: "2026-04-02", customerId, sheetId: sheet.id, sheetPages: 100, advance: { amount: 150, mode: "PHONEPE", reference: "UTR1" } });
+  // a fresh customer: one who already holds a big advance has new jobs covered (shown PAID), and a job can never be paid more than is pending
+  const advC = await api("POST", "/api/customers", { name: `${name} C`, rates: [{ masterItemId: sheet.id, rate: 4 }, { masterItemId: cover.id, rate: 10 }] });
+  const advCid = advC.data.item.id;
+  extraCustomers.push(advCid);
+  const balBefore = (await api("GET", `/api/customers/${advCid}`)).data.item.balance;
+  const adv1 = await api("POST", "/api/entries", { jobNo: "125", entryDate: "2026-04-02", customerId: advCid, sheetId: sheet.id, sheetPages: 100, advance: { amount: 150, mode: "PHONEPE", reference: "UTR1" } });
   check("entry with advance saved (rate ₹4 from 5 Mar → ₹400)", adv1.status === 201 && adv1.data.item.totalAmount === 400, adv1.data);
   check("typed job number 125 saved and advance ₹150 shown", adv1.data.item.jobNo === "125" && adv1.data.item.advance === 150, adv1.data.item);
-  const advPays = await api("GET", `/api/payments?customerId=${customerId}&pageSize=50`);
+  const advPays = await api("GET", `/api/payments?advCid=${advCid}&pageSize=50`);
   const advPay = advPays.data.items.find((p) => p.entryId === adv1.data.item.id);
   check("advance is one normal payment linked to the job", !!advPay && advPay.amount === 150 && advPay.mode === "PHONEPE", advPays.data.items);
-  const balAfter = (await api("GET", `/api/customers/${customerId}`)).data.item.balance;
+  const balAfter = (await api("GET", `/api/customers/${advCid}`)).data.item.balance;
   check("balance rose by job − advance = ₹250", Math.round((balAfter - balBefore) * 100) === 25000, { balBefore, balAfter });
-  const advMiss = await api("POST", "/api/entries", { entryDate: "2026-04-03", customerId, specialSheetId: special.id, specialSheetQty: 1, advance: { amount: 50 } });
+  const advMiss = await api("POST", "/api/entries", { entryDate: "2026-04-03", customerId: advCid, specialSheetId: special.id, specialSheetQty: 1, advance: { amount: 50 } });
   check("rejected entry (no rate) creates no advance payment", advMiss.status === 400, advMiss.data);
-  const payCount = (await api("GET", `/api/payments?customerId=${customerId}&pageSize=50`)).data.total;
+  const payCount = (await api("GET", `/api/payments?advCid=${advCid}&pageSize=50`)).data.total;
   check("payment count unchanged after rejected entry", payCount === advPays.data.total, payCount);
-  const badAdv = await api("POST", "/api/entries", { entryDate: "2026-04-03", customerId, sheetId: sheet.id, sheetPages: 1, advance: { amount: -5 } });
+  const badAdv = await api("POST", "/api/entries", { entryDate: "2026-04-03", customerId: advCid, sheetId: sheet.id, sheetPages: 1, advance: { amount: -5 } });
   check("negative advance rejected", badAdv.status === 400, badAdv.data);
-  const xlsEntries = await api("GET", `/api/entries?customerId=${customerId}&from=2026-04-01&to=2026-04-30`);
+  const xlsEntries = await api("GET", `/api/entries?advCid=${advCid}&from=2026-04-01&to=2026-04-30`);
   check("April jobs listed with their job numbers", xlsEntries.data.items.some((e) => e.jobNo === "125"), xlsEntries.data.items.map((e) => e.jobNo));
-  const dupJob = await api("POST", "/api/entries", { jobNo: "125", entryDate: "2026-04-05", customerId, sheetId: sheet.id, sheetPages: 1 });
+  const dupJob = await api("POST", "/api/entries", { jobNo: "125", entryDate: "2026-04-05", customerId: advCid, sheetId: sheet.id, sheetPages: 1 });
   check("same job number twice for one customer is rejected (409)", dupJob.status === 409, dupJob.data);
-  const noJob = await api("POST", "/api/entries", { jobNo: "  ", entryDate: "2026-04-05", customerId, sheetId: sheet.id, sheetPages: 1 });
+  const noJob = await api("POST", "/api/entries", { jobNo: "  ", entryDate: "2026-04-05", customerId: advCid, sheetId: sheet.id, sheetPages: 1 });
   check("job number is required", noJob.status === 400, noJob.data);
-  const found = await api("GET", `/api/entries?customerId=${customerId}&search=125`);
+  const found = await api("GET", `/api/entries?advCid=${advCid}&search=125`);
   check("search finds job 125", found.data.items.length === 1 && found.data.items[0].jobNo === "125", found.data.items.map((e) => e.jobNo));
   const delAdv = await api("DELETE", `/api/entries/${adv1.data.item.id}`);
-  const stillPay = (await api("GET", `/api/payments?customerId=${customerId}&pageSize=50`)).data.items.find((p) => p.id === advPay?.id);
+  const stillPay = (await api("GET", `/api/payments?advCid=${advCid}&pageSize=50`)).data.items.find((p) => p.id === advPay?.id);
   check("deleting the job keeps the advance payment (money was received)", delAdv.status === 200 && !!stillPay && stillPay.entryId === null, { delAdv: delAdv.status, stillPay });
+
+  const capC = await api("POST", "/api/customers", { name: `${name} D`, rates: [{ masterItemId: sheet.id, rate: 4 }] });
+  const capCid = capC.data.item.id;
+  extraCustomers.push(capCid);
+  const tooMuch = await api("POST", "/api/entries", { jobNo: "126", entryDate: "2026-04-06", customerId: capCid, sheetId: sheet.id, sheetPages: 10, advance: { amount: 41, mode: "CASH" } });
+  check("advance more than the job total (₹41 on ₹40) is refused and no job is created", tooMuch.status === 400 && (await api("GET", `/api/entries?customerId=${capCid}&search=126`)).data.items.length === 0, tooMuch.data);
+  const j126 = await api("POST", "/api/entries", { jobNo: "126", entryDate: "2026-04-06", customerId: capCid, sheetId: sheet.id, sheetPages: 10 });
+  const p126 = await api("POST", "/api/payments", { customerId: capCid, entryId: j126.data.item.id, amount: 25, mode: "CASH" });
+  const over126 = await api("POST", "/api/payments", { customerId: capCid, entryId: j126.data.item.id, amount: 15.01, mode: "CASH" });
+  check("payment for a job above its pending (₹15.01 when ₹15 pending) is refused", p126.status === 201 && over126.status === 400, over126.data);
+  const exact126 = await api("POST", "/api/payments", { customerId: capCid, entryId: j126.data.item.id, amount: 15, mode: "CASH" });
+  const after126 = (await api("GET", `/api/entries?customerId=${capCid}&search=126`)).data.items[0];
+  check("paying exactly the pending amount works and the job is PAID", exact126.status === 201 && after126.status === "PAID", after126);
+  const fix126 = await api("PATCH", `/api/payments/${p126.data.item.id}`, { amount: 26 });
+  check("correcting a payment above what the job can take is refused", fix126.status === 400, fix126.data);
 
   console.log("11. Invoice by selected jobs, job payments go to their own invoice");
   {
@@ -274,13 +293,16 @@ try {
     const onlyPending = (await api("GET", `/api/entries?customerId=${cid}&status=PENDING`)).data;
     check("status filter PENDING", onlyPending.total === 1 && onlyPending.items[0].id === j[2].id, onlyPending.items.map((e) => e.jobNo));
 
-    // overflow: job payment larger than its invoice helps others
+    // a job payment can never be more than that job's pending; extra money is a general payment
     const j4 = (await api("POST", "/api/entries", { entryDate: "2026-05-09", customerId: cid, sheetId: sheet.id, sheetPages: 5 })).data.item; // ₹50
-    await api("POST", "/api/payments", { customerId: cid, entryId: j4.id, amount: 400, paymentDate: "2026-05-09" });
+    const tooBig = await api("POST", "/api/payments", { customerId: cid, entryId: j4.id, amount: 400, paymentDate: "2026-05-09" });
+    check("job payment above the job's pending (₹400 on ₹50) is refused (400)", tooBig.status === 400, tooBig.data);
+    await api("POST", "/api/payments", { customerId: cid, entryId: j4.id, amount: 50, paymentDate: "2026-05-09" });
+    await api("POST", "/api/payments", { customerId: cid, amount: 350, paymentDate: "2026-05-09" });
     const inv3 = await api("POST", "/api/bills", { customerId: cid, entryIds: [j4.id], billDate: "2026-05-10" });
     const b3 = (await api("GET", `/api/bills/${inv3.data.item.id}`)).data.item;
     const b2c = (await api("GET", `/api/bills/${inv2.data.item.id}`)).data.item;
-    check("job payment over its invoice: invoice PAID, ₹350 extra clears older invoice", b3.payStatus === "PAID" && b2c.payStatus === "PAID" && b2c.due === 0, { b3, b2c: b2c.due });
+    check("job paid exactly: invoice PAID, general ₹350 clears the older invoice", b3.payStatus === "PAID" && b2c.payStatus === "PAID" && b2c.due === 0, { b3, b2c: b2c.due });
     const acct = (await api("GET", `/api/customers/${cid}`)).data.item;
     check("customer balance = 650 work − 670 paid = −₹20 advance", acct.balance === -20, acct);
 
