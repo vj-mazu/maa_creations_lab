@@ -403,9 +403,14 @@ export function Empty({ icon, title, hint, action }: { icon?: React.ReactNode; t
 }
 
 export function ErrorBox({ text, onRetry }: { text?: string; onRetry?: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  // a form error can appear below the visible part of a scrolling popup: bring it into view
+  useEffect(() => {
+    if (text && !onRetry) box.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [text, onRetry]);
   if (!text) return null;
   return (
-    <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-700 flex items-start justify-between gap-3">
+    <div ref={box} className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-700 flex items-start justify-between gap-3">
       <span>{text}</span>
       {onRetry && (
         <button type="button" onClick={onRetry} className="font-semibold underline cursor-pointer shrink-0">
