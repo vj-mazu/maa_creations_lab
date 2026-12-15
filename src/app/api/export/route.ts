@@ -8,6 +8,9 @@ import { formatDay, todayIST } from "@/lib/dates";
 import { logAudit } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
 
+// a big month/export can take a while; hosts like Vercel stop a request after this many seconds
+export const maxDuration = 60;
+
 /**
  * Excel (.xlsx) download — EVERY matching record, streamed (no row limit).
  *   ?table=entries|payments|bills|customers|expenses|rates|items   one table, all filtered rows

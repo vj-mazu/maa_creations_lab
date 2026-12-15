@@ -275,3 +275,12 @@ model BusinessProfile {
   gstRate   Decimal  @default(0) @db.Decimal(5, 2)
   updatedAt DateTime @updatedAt
 }
+
+/// Wrong-password counter for the login lock (kept in the database so it works
+/// on serverless hosts like Vercel, where memory is not shared between requests).
+model LoginAttempt {
+  key          String   @id
+  count        Int      @default(0)
+  first        DateTime
+  blockedUntil DateTime?
+}

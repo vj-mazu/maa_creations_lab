@@ -10,6 +10,9 @@ import { getBusiness } from "@/lib/business";
 import { logAudit } from "@/lib/audit";
 import { fromPaise, toPaise } from "@/lib/money";
 
+// a big month/export can take a while; hosts like Vercel stop a request after this many seconds
+export const maxDuration = 60;
+
 /**
  * Everything that happened in one month, for the monthly safety PDF:
  * jobs, payments, invoices, expenses, and what every customer owed at the end of the month.

@@ -22,7 +22,7 @@ export async function POST(req: NextRequest) {
     const key = email.toLowerCase().trim();
     const forwarded = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
     const keys = [`e:${key}`, ...(forwarded ? [`i:${forwarded}`] : [])];
-    const wait = blockedFor(keys);
+    const wait = await blockedFor(keys);
     if (wait > 0) {
       return NextResponse.json(
         { error: `Too many wrong passwords. Try again in ${Math.ceil(wait / 60)} minute(s).` },
@@ -36,13 +36,13 @@ export async function POST(req: NextRequest) {
 
     const valid = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
     if (!user || !user.isActive || !valid) {
-      recordFailure(keys);
+      await recordFailure(keys);
       return NextResponse.json(
         { error: "Invalid email or password" },
         { status: 401 }
       );
     }
-    clearFailures(keys);
+    await clearFailures(keys);
 
     const token = await signSessionToken({
       userId: user.id,
