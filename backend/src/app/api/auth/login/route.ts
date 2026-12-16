@@ -20,8 +20,9 @@ export async function POST(req: NextRequest) {
     const { email, password } = loginSchema.parse(body);
 
     const key = email.toLowerCase().trim();
-    const forwarded = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-    const keys = [`e:${key}`, ...(forwarded ? [`i:${forwarded}`] : [])];
+    // Locked per email only: behind the frontend proxy every user can arrive from the
+    // same address, and one person mistyping must not lock out the whole shop.
+    const keys = [`e:${key}`];
     const wait = await blockedFor(keys);
     if (wait > 0) {
       return NextResponse.json(

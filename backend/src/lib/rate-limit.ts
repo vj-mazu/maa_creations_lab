@@ -1,8 +1,8 @@
 import { prisma } from "@/lib/prisma";
 
 /**
- * Slows down password guessing: after MAX_FAILS wrong passwords for the same email
- * (or the same address behind a proxy), logins for it are refused for BLOCK_MS.
+ * Slows down password guessing: after MAX_FAILS wrong passwords for the same email,
+ * logins for it are refused for BLOCK_MS.
  * Kept in the database so it holds on serverless hosts (Vercel) and across restarts.
  */
 const MAX_FAILS = 5;

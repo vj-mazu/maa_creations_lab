@@ -1,13 +1,14 @@
 {
-  "name": "sree_maa_creations_lab",
+  "name": "sree-maa-backend",
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev -p 3005",
+    "dev": "next dev -p 3006",
     "build": "next build",
-    "start": "next start -p 3005",
+    "start": "next start -p 3006",
     "lint": "eslint",
     "postinstall": "prisma generate",
+    "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts",
     "backup": "node scripts/backup.mjs"
   },
@@ -16,9 +17,6 @@
     "bcryptjs": "^3.0.3",
     "exceljs": "^4.4.0",
     "jose": "^6.3.1",
-    "jspdf": "^4.2.1",
-    "jspdf-autotable": "^5.0.9",
-    "lucide-react": "^1.89.0",
     "next": "16.5.1",
     "prisma": "^6.19.3",
     "react": "19.3.1",
@@ -26,14 +24,12 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@tailwindcss/turbopack": "4.3.3",
     "@types/bcryptjs": "^2.4.6",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^10",
     "eslint-config-next": "16.5.1",
-    "tailwindcss": "4.3.3",
     "tsx": "^4.23.15",
     "typescript": "^5"
   }
