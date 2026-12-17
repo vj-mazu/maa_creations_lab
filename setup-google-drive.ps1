@@ -20,7 +20,7 @@ function Stop-Setup($t) { Write-Host ""; Write-Host "ERROR: $t" -ForegroundColor
 function Invoke-Rclone([string[]]$rcArgs, [switch]$Quiet, [switch]$Live) {
   $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
   try {
-    if ($Live) { & $script:rc @rcArgs; return $LASTEXITCODE }   # shows the sign-in link as it happens
+    if ($Live) { & $script:rc @rcArgs | Out-Host; return $LASTEXITCODE }   # shows the sign-in link as it happens
     $script:rcOut = @(& $script:rc @rcArgs 2>&1 | ForEach-Object { "$_" })
     if (-not $Quiet) { $script:rcOut | Where-Object { $_ -notmatch "shared Google Drive client_id|making-your-own-client-id" } | ForEach-Object { Write-Host $_ } }
     return $LASTEXITCODE
@@ -55,8 +55,24 @@ if ($remotes -contains "${remoteName}:") {
   $code = Invoke-Rclone @("config", "create", $remoteName, "drive", "scope=drive.file") -Live
   if ($code -ne 0) { Stop-Setup "Google sign-in did not finish. Run this again." }
 }
+function Show-RcError { $script:rcOut | Where-Object { $_ -and $_ -notmatch "client_id" } | Select-Object -Last 4 | ForEach-Object { Write-Host "   $_" -ForegroundColor Yellow } }
 $code = Invoke-Rclone @("lsd", "${remoteName}:", "--max-depth", "1") -Quiet
-if ($code -ne 0) { Stop-Setup "Could not reach Google Drive. Run this again (it will reuse the sign-in)." }
+if ($code -ne 0) {
+  Write-Host "Google Drive did not answer. Reason:" -ForegroundColor Yellow
+  Show-RcError
+  if (($script:rcOut -join " ") -match "token|oauth|invalid_grant|unauthorized|401|403|find section|empty") {
+    Write-Host "The Google sign-in is old or broken - signing in again. A browser opens: choose the SHOP Google account, then Allow." -ForegroundColor Yellow
+    [void](Invoke-Rclone @("config", "delete", $remoteName) -Quiet)
+    $code = Invoke-Rclone @("config", "create", $remoteName, "drive", "scope=drive.file") -Live
+    if ($code -ne 0) { Stop-Setup "Google sign-in did not finish. Run this again." }
+    $code = Invoke-Rclone @("lsd", "${remoteName}:", "--max-depth", "1") -Quiet
+  }
+  if ($code -ne 0) {
+    Show-RcError
+    Stop-Setup "Could not reach Google Drive (see the reason above). Check the internet and run this again."
+  }
+}
+Write-Host "Connected to Google Drive."
 
 Write-Step "3/4 Saving the setting"
 $lines = @([IO.File]::ReadAllLines($envFile) | Where-Object { $_ -notmatch '^\s*BACKUP_RCLONE_REMOTE\s*=' -and $_ -notmatch '^\s*RCLONE\s*=' })
