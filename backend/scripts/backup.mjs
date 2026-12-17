@@ -78,7 +78,7 @@ function findRclone() {
   return candidates.find((p) => fs.existsSync(p)) ?? "rclone";
 }
 function rclone(args) {
-  return spawnSync(findRclone(), [...args, "--retries", "5", "--low-level-retries", "10"], { encoding: "utf8", windowsHide: true });
+  return spawnSync(findRclone(), [...args, "--retries", "5", "--low-level-retries", "10", "--log-level", "ERROR"], { encoding: "utf8", windowsHide: true });
 }
 
 if (remote) {

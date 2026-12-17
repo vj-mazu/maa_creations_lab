@@ -15,6 +15,17 @@ $remote = "${remoteName}:SreeMaa Backups"
 
 function Write-Step($t) { Write-Host ""; Write-Host "==> $t" -ForegroundColor Cyan }
 function Stop-Setup($t) { Write-Host ""; Write-Host "ERROR: $t" -ForegroundColor Red; exit 1 }
+# rclone prints notices on the error stream; Windows PowerShell 5.1 would treat them as errors.
+# Run it with errors allowed and judge success only by its exit code.
+function Invoke-Rclone([string[]]$rcArgs, [switch]$Quiet, [switch]$Live) {
+  $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+  try {
+    if ($Live) { & $script:rc @rcArgs; return $LASTEXITCODE }   # shows the sign-in link as it happens
+    $script:rcOut = @(& $script:rc @rcArgs 2>&1 | ForEach-Object { "$_" })
+    if (-not $Quiet) { $script:rcOut | Where-Object { $_ -notmatch "shared Google Drive client_id|making-your-own-client-id" } | ForEach-Object { Write-Host $_ } }
+    return $LASTEXITCODE
+  } finally { $ErrorActionPreference = $prev }
+}
 function Find-Rclone {
   $c = Get-Command rclone -ErrorAction SilentlyContinue
   if ($c) { return $c.Source }
@@ -35,16 +46,17 @@ if (-not $rc) {
 Write-Host (& $rc version | Select-Object -First 1)
 
 Write-Step "2/4 Google sign-in"
-$remotes = & $rc listremotes
+[void](Invoke-Rclone @("listremotes") -Quiet)
+$remotes = $script:rcOut
 if ($remotes -contains "${remoteName}:") {
   Write-Host "Google Drive is already connected."
 } else {
   Write-Host "A browser window opens: sign in with the SHOP's Google account and click Allow." -ForegroundColor Yellow
-  & $rc config create $remoteName drive scope=drive.file
-  if ($LASTEXITCODE -ne 0) { Stop-Setup "Google sign-in did not finish. Run this again." }
+  $code = Invoke-Rclone @("config", "create", $remoteName, "drive", "scope=drive.file") -Live
+  if ($code -ne 0) { Stop-Setup "Google sign-in did not finish. Run this again." }
 }
-& $rc lsd "${remoteName}:" --max-depth 1 *> $null
-if ($LASTEXITCODE -ne 0) { Stop-Setup "Could not reach Google Drive. Run this again (it will reuse the sign-in)." }
+$code = Invoke-Rclone @("lsd", "${remoteName}:", "--max-depth", "1") -Quiet
+if ($code -ne 0) { Stop-Setup "Could not reach Google Drive. Run this again (it will reuse the sign-in)." }
 
 Write-Step "3/4 Saving the setting"
 $lines = @([IO.File]::ReadAllLines($envFile) | Where-Object { $_ -notmatch '^\s*BACKUP_RCLONE_REMOTE\s*=' -and $_ -notmatch '^\s*RCLONE\s*=' })
