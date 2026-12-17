@@ -57,6 +57,21 @@ if errorlevel 1 (
   exit /b 1
 )
 
+rem Build only when the code changed since the last build (daily start stays fast).
+set "HEAD="
+for /f %%H in ('git -C "%~dp0." rev-parse HEAD 2^>nul') do set "HEAD=%%H"
+set "STAMP="
+if exist "%~dp0.build-stamp" set /p STAMP=<"%~dp0.build-stamp"
+set "NEEDBUILD=1"
+if defined HEAD if "%HEAD%"=="%STAMP%" if exist "%~dp0backend\.next\BUILD_ID" if exist "%~dp0frontend\.next\BUILD_ID" set "NEEDBUILD=0"
+for /f %%D in ('git -C "%~dp0." status --porcelain --untracked-files=no 2^>nul') do set "NEEDBUILD=1"
+if "%NEEDBUILD%"=="0" (
+  echo [6/8] Backend already built for this version - skipping.
+  echo [7/8] Frontend already built for this version - skipping.
+  cd /d "%~dp0frontend"
+  goto :start
+)
+
 echo [6/8] Building the backend...
 call npm run build
 if errorlevel 1 (
@@ -76,7 +91,9 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
+if defined HEAD (>"%~dp0.build-stamp" echo %HEAD%)
 
+:start
 echo [8/8] Starting Sree Maa Digi Press at http://localhost:3005 ...
 echo        On a phone (same Wi-Fi) open:  http://YOUR-PC-IP:3005   (run "ipconfig" to see the IP)
 echo        Keep BOTH windows open (this one and "Sree Maa backend").

@@ -43,3 +43,6 @@ backups/
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# start-app.bat remembers which version was built last
+.build-stamp

@@ -38,8 +38,8 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
   $nodeOk = $major -ge 20
 }
 if (-not $nodeOk) {
-  Write-Host "Installing Node.js LTS (a window may ask for permission)..."
-  & winget install -e --id OpenJS.NodeJS.LTS --accept-package-agreements --accept-source-agreements
+  Write-Host "Installing Node.js 24 (a window may ask for permission)..."
+  & winget install -e --id OpenJS.NodeJS.24 --accept-package-agreements --accept-source-agreements
   Update-PathFromRegistry
   if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
     Stop-Setup "Node.js could not be installed. Install it from https://nodejs.org (LTS), then run this again."
@@ -49,16 +49,23 @@ Write-Host ("Node.js " + (& node -v))
 
 # ---------------------------------------------------------------- 2. PostgreSQL
 Write-Step "2/8 PostgreSQL"
-$pgBin = $null
-if (Test-Path "C:\Program Files\PostgreSQL") {
-  $pgBin = Get-ChildItem "C:\Program Files\PostgreSQL" -Directory |
+function Find-PgBin {
+  if (-not (Test-Path "C:\Program Files\PostgreSQL")) { return $null }
+  Get-ChildItem "C:\Program Files\PostgreSQL" -Directory |
     Sort-Object { [int]($_.Name -replace '\D', '0') } -Descending |
     ForEach-Object { Join-Path $_.FullName "bin" } |
     Where-Object { Test-Path (Join-Path $_ "psql.exe") } | Select-Object -First 1
 }
+$pgBin = Find-PgBin
 if (-not $pgBin) {
-  Start-Process "https://www.postgresql.org/download/windows/"
-  Stop-Setup "PostgreSQL is not installed. Install PostgreSQL 16 (keep port 5432, remember the password), then run this again."
+  Write-Host "PostgreSQL is not installed. Opening the PostgreSQL 16 installer..." -ForegroundColor Yellow
+  Write-Host "In the installer: keep port 5432, choose a password and WRITE IT DOWN. Untick Stack Builder at the end."
+  & winget install -e --id PostgreSQL.PostgreSQL.16 -i --accept-package-agreements --accept-source-agreements
+  $pgBin = Find-PgBin
+  if (-not $pgBin) {
+    Start-Process "https://www.postgresql.org/download/windows/"
+    Stop-Setup "PostgreSQL is not installed. Install PostgreSQL 16 (keep port 5432, remember the password), then run this again."
+  }
 }
 $psql = Join-Path $pgBin "psql.exe"
 Write-Host "Found $pgBin"
