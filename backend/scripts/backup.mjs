@@ -2,6 +2,9 @@
  * Database backup (a real, restorable PostgreSQL dump).
  *   node scripts/backup.mjs
  * Writes backups/smc-YYYY-MM-DD_HHMM.dump and keeps the newest 30 automatic backups.
+ * Also copies it to Google Drive (keeps the newest 30 there too) when "Google Drive for desktop" is
+ * installed: it finds the "My Drive" folder by itself. BACKUP_COPY_DIR in .env sets another folder
+ * (e.g. a pen drive or OneDrive); BACKUP_COPY_DIR=off turns the copy off.
  * Restore (replaces current data!):  scripts\restore.bat backups\<file>.dump
  */
 import fs from "node:fs";
@@ -56,3 +59,31 @@ console.log(`Backup saved: backups/${path.basename(file)} (${kb} KB)`);
 // keep only the newest KEEP automatic backups (manual / other files are never touched)
 const auto = fs.readdirSync(dir).filter((f) => /^smc-\d{4}-\d{2}-\d{2}_\d{4}\.dump$/.test(f)).sort();
 for (const old of auto.slice(0, Math.max(0, auto.length - KEEP))) fs.rmSync(path.join(dir, old), { force: true });
+
+// ---- second copy off this PC (Google Drive / any folder)
+function findCopyDir() {
+  const set = (process.env.BACKUP_COPY_DIR ?? env.BACKUP_COPY_DIR ?? "").trim();
+  if (set.toLowerCase() === "off") return "off";
+  if (set) return set;
+  const roots = [];
+  for (const letter of "DEFGHIJKLMNOPQRSTUVWXYZ") roots.push(`${letter}:/My Drive`);
+  if (process.env.USERPROFILE) roots.push(path.join(process.env.USERPROFILE, "My Drive"), path.join(process.env.USERPROFILE, "Google Drive", "My Drive"));
+  const found = roots.find((p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } });
+  return found ? path.join(found, "SreeMaa Backups") : null;
+}
+const copyDir = findCopyDir();
+if (copyDir === "off") {
+  console.log("Google Drive copy: turned off (BACKUP_COPY_DIR=off).");
+} else if (!copyDir) {
+  console.log("Google Drive copy: skipped (Google Drive for desktop not found). Local backup is fine.");
+} else {
+  try {
+    fs.mkdirSync(copyDir, { recursive: true });
+    fs.copyFileSync(file, path.join(copyDir, path.basename(file)));
+    const copies = fs.readdirSync(copyDir).filter((f) => /^smc-\d{4}-\d{2}-\d{2}_\d{4}\.dump$/.test(f)).sort();
+    for (const old of copies.slice(0, Math.max(0, copies.length - KEEP))) fs.rmSync(path.join(copyDir, old), { force: true });
+    console.log(`Copied to: ${copyDir}`);
+  } catch (e) {
+    console.error(`WARNING: local backup is fine, but copying to ${copyDir} failed: ${e.message}`);
+  }
+}

@@ -41,7 +41,10 @@ The browser only talks to the frontend, so the login cookie stays on the fronten
 
 ## Backups (shop PC, in `backend/`)
 - `npm run backup` (also run by `start-app.bat`) writes `backend/backups/smc-<date>.dump` and keeps the newest 30.
-- `scripts\schedule-backup.bat` makes Windows take one every day at 9 PM.
+- `setup-first-time.bat` makes Windows take one every day at 9 PM.
+- **Google Drive copy:** install *Google Drive for desktop* and sign in. Every backup is then also copied to
+  `My Drive\SreeMaa Backups` (newest 30 kept) and uploaded automatically. Another folder: `BACKUP_COPY_DIR=...` in
+  `backend/.env`; turn off with `BACKUP_COPY_DIR=off`.
 - Restore: close the app, in `backend/` run `scripts\restore.bat backups\<file>.dump` (a safety backup is taken first).
 - Supabase: use its own backups (Database → Backups).
 
