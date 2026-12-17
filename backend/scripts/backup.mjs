@@ -2,14 +2,15 @@
  * Database backup (a real, restorable PostgreSQL dump).
  *   node scripts/backup.mjs
  * Writes backups/smc-YYYY-MM-DD_HHMM.dump and keeps the newest 30 automatic backups.
- * Also copies it to Google Drive (keeps the newest 30 there too) when "Google Drive for desktop" is
- * installed: it finds the "My Drive" folder by itself. BACKUP_COPY_DIR in .env sets another folder
- * (e.g. a pen drive or OneDrive); BACKUP_COPY_DIR=off turns the copy off.
+ * Then uploads it straight to Google Drive (rclone, verified, newest 30 kept) when
+ * setup-google-drive.bat was run; otherwise copies it into the Google Drive for desktop "My Drive"
+ * folder if found. BACKUP_COPY_DIR in .env sets another folder; BACKUP_COPY_DIR=off turns that off.
  * Restore (replaces current data!):  scripts\restore.bat backups\<file>.dump
  */
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -60,7 +61,70 @@ console.log(`Backup saved: backups/${path.basename(file)} (${kb} KB)`);
 const auto = fs.readdirSync(dir).filter((f) => /^smc-\d{4}-\d{2}-\d{2}_\d{4}\.dump$/.test(f)).sort();
 for (const old of auto.slice(0, Math.max(0, auto.length - KEEP))) fs.rmSync(path.join(dir, old), { force: true });
 
-// ---- second copy off this PC (Google Drive / any folder)
+// ---- copy off this PC
+// 1) Direct upload to Google Drive with rclone (set up once by setup-google-drive.bat):
+//    BACKUP_RCLONE_REMOTE="gdrive:SreeMaa Backups" in .env. Each upload is verified (size + MD5).
+// 2) Otherwise: copy into a folder (Google Drive for desktop "My Drive", or BACKUP_COPY_DIR).
+const isBackupName = (f) => /^smc-\d{4}-\d{2}-\d{2}_\d{4}\.dump$/.test(f);
+const remote = (process.env.BACKUP_RCLONE_REMOTE ?? env.BACKUP_RCLONE_REMOTE ?? "").trim().replace(/\/+$/, "");
+let exitCode = 0;
+
+function findRclone() {
+  const set = process.env.RCLONE ?? env.RCLONE;
+  if (set && fs.existsSync(set)) return set;
+  const candidates = [];
+  if (process.env.LOCALAPPDATA) candidates.push(path.join(process.env.LOCALAPPDATA, "Microsoft", "WinGet", "Links", "rclone.exe"));
+  candidates.push("C:/Program Files/rclone/rclone.exe");
+  return candidates.find((p) => fs.existsSync(p)) ?? "rclone";
+}
+function rclone(args) {
+  return spawnSync(findRclone(), [...args, "--retries", "5", "--low-level-retries", "10"], { encoding: "utf8", windowsHide: true });
+}
+
+if (remote) {
+  const name = path.basename(file);
+  const target = `${remote}/${name}`;
+  try {
+    const up = rclone(["copyto", file, target]);
+    if (up.status !== 0) throw new Error((up.stderr || up.error?.message || "upload failed").trim().split(/\r?\n/).slice(-3).join(" | "));
+    // verify: the file in Google Drive must have the same size and MD5 as the local backup
+    const localMd5 = createHash("md5").update(fs.readFileSync(file)).digest("hex");
+    const ls = rclone(["lsjson", target, "--hash", "--hash-type", "md5"]);
+    const info = ls.status === 0 ? JSON.parse(ls.stdout || "[]")[0] : null;
+    const remoteMd5 = info?.Hashes?.md5 ?? info?.Hashes?.MD5;
+    if (!info || info.Size !== fs.statSync(file).size) throw new Error("uploaded file is missing or has the wrong size");
+    if (remoteMd5 && remoteMd5.toLowerCase() !== localMd5) throw new Error("uploaded file does not match (MD5 differs)");
+    // keep only the newest KEEP backups there too
+    const list = rclone(["lsf", remote, "--files-only"]);
+    if (list.status === 0) {
+      const names = list.stdout.split(/\r?\n/).map((s) => s.trim()).filter(isBackupName).sort();
+      for (const old of names.slice(0, Math.max(0, names.length - KEEP))) rclone(["deletefile", `${remote}/${old}`]);
+    }
+    console.log(`Uploaded to Google Drive (${remote}) and verified${remoteMd5 ? " (MD5 match)" : " (size match)"}.`);
+  } catch (e) {
+    console.error(`WARNING: local backup is fine, but the Google Drive upload FAILED: ${e.message}`);
+    exitCode = 2;
+  }
+} else {
+  const copyDir = findCopyDir();
+  if (copyDir === "off") {
+    console.log("Google Drive copy: turned off (BACKUP_COPY_DIR=off).");
+  } else if (!copyDir) {
+    console.log("Google Drive copy: skipped (not set up - run setup-google-drive.bat). Local backup is fine.");
+  } else {
+    try {
+      fs.mkdirSync(copyDir, { recursive: true });
+      fs.copyFileSync(file, path.join(copyDir, path.basename(file)));
+      const copies = fs.readdirSync(copyDir).filter(isBackupName).sort();
+      for (const old of copies.slice(0, Math.max(0, copies.length - KEEP))) fs.rmSync(path.join(copyDir, old), { force: true });
+      console.log(`Copied to: ${copyDir}`);
+    } catch (e) {
+      console.error(`WARNING: local backup is fine, but copying to ${copyDir} failed: ${e.message}`);
+      exitCode = 2;
+    }
+  }
+}
+
 function findCopyDir() {
   const set = (process.env.BACKUP_COPY_DIR ?? env.BACKUP_COPY_DIR ?? "").trim();
   if (set.toLowerCase() === "off") return "off";
@@ -71,19 +135,4 @@ function findCopyDir() {
   const found = roots.find((p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } });
   return found ? path.join(found, "SreeMaa Backups") : null;
 }
-const copyDir = findCopyDir();
-if (copyDir === "off") {
-  console.log("Google Drive copy: turned off (BACKUP_COPY_DIR=off).");
-} else if (!copyDir) {
-  console.log("Google Drive copy: skipped (Google Drive for desktop not found). Local backup is fine.");
-} else {
-  try {
-    fs.mkdirSync(copyDir, { recursive: true });
-    fs.copyFileSync(file, path.join(copyDir, path.basename(file)));
-    const copies = fs.readdirSync(copyDir).filter((f) => /^smc-\d{4}-\d{2}-\d{2}_\d{4}\.dump$/.test(f)).sort();
-    for (const old of copies.slice(0, Math.max(0, copies.length - KEEP))) fs.rmSync(path.join(copyDir, old), { force: true });
-    console.log(`Copied to: ${copyDir}`);
-  } catch (e) {
-    console.error(`WARNING: local backup is fine, but copying to ${copyDir} failed: ${e.message}`);
-  }
-}
+process.exitCode = exitCode;

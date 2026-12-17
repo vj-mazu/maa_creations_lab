@@ -1,0 +1,65 @@
+# =====================================================================
+#  Sree Maa Digi Press - send every backup straight to Google Drive.
+#  Run "setup-google-drive.bat" once (needs internet). A browser opens:
+#  sign in with the shop's Google account and click Allow.
+#  Afterwards every backup (daily 9 PM + each app start) is uploaded to
+#  Google Drive -> "SreeMaa Backups" and checked (size + MD5); newest 30 kept.
+#  The app can only see the files it uploads itself (not the rest of the Drive).
+# =====================================================================
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$backend = Join-Path $root "backend"
+$envFile = Join-Path $backend ".env"
+$remoteName = "gdrive"
+$remote = "${remoteName}:SreeMaa Backups"
+
+function Write-Step($t) { Write-Host ""; Write-Host "==> $t" -ForegroundColor Cyan }
+function Stop-Setup($t) { Write-Host ""; Write-Host "ERROR: $t" -ForegroundColor Red; exit 1 }
+function Find-Rclone {
+  $c = Get-Command rclone -ErrorAction SilentlyContinue
+  if ($c) { return $c.Source }
+  foreach ($p in @("$env:LOCALAPPDATA\Microsoft\WinGet\Links\rclone.exe", "C:\Program Files\rclone\rclone.exe")) { if (Test-Path $p) { return $p } }
+  return $null
+}
+
+if (-not (Test-Path $envFile)) { Stop-Setup "backend\.env not found. Run setup-first-time.bat first." }
+
+Write-Step "1/4 Upload tool (rclone)"
+$rc = Find-Rclone
+if (-not $rc) {
+  & winget install -e --id Rclone.Rclone --accept-package-agreements --accept-source-agreements
+  $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+  $rc = Find-Rclone
+  if (-not $rc) { Stop-Setup "rclone could not be installed. Check the internet connection and run this again." }
+}
+Write-Host (& $rc version | Select-Object -First 1)
+
+Write-Step "2/4 Google sign-in"
+$remotes = & $rc listremotes
+if ($remotes -contains "${remoteName}:") {
+  Write-Host "Google Drive is already connected."
+} else {
+  Write-Host "A browser window opens: sign in with the SHOP's Google account and click Allow." -ForegroundColor Yellow
+  & $rc config create $remoteName drive scope=drive.file
+  if ($LASTEXITCODE -ne 0) { Stop-Setup "Google sign-in did not finish. Run this again." }
+}
+& $rc lsd "${remoteName}:" --max-depth 1 *> $null
+if ($LASTEXITCODE -ne 0) { Stop-Setup "Could not reach Google Drive. Run this again (it will reuse the sign-in)." }
+
+Write-Step "3/4 Saving the setting"
+$lines = @([IO.File]::ReadAllLines($envFile) | Where-Object { $_ -notmatch '^\s*BACKUP_RCLONE_REMOTE\s*=' -and $_ -notmatch '^\s*RCLONE\s*=' })
+$lines += "BACKUP_RCLONE_REMOTE=`"$remote`""
+$lines += "RCLONE=`"$rc`""
+[IO.File]::WriteAllText($envFile, (($lines -join "`r`n") + "`r`n"), (New-Object Text.UTF8Encoding($false)))
+Write-Host "Backups will go to Google Drive -> SreeMaa Backups"
+
+Write-Step "4/4 Test: backup now and upload"
+Push-Location $backend
+try { & node scripts\backup.mjs; $ok = ($LASTEXITCODE -eq 0) } finally { Pop-Location }
+Write-Host ""
+if ($ok) {
+  Write-Host "DONE. Open drive.google.com -> 'SreeMaa Backups' to see the backup." -ForegroundColor Green
+} else {
+  Write-Host "The local backup is fine, but the upload failed (see the message above). Run this again." -ForegroundColor Yellow
+  exit 1
+}
