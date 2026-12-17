@@ -1,0 +1,102 @@
+==================================================================
+  SREE MAA DIGI PRESS - INSTALL ON A NEW PC (step by step)
+==================================================================
+Needs: Windows 10/11, internet (only during setup), about 30 minutes.
+
+
+------------------------------------------------------------------
+STEP 1 - GET THE APP ON THE NEW PC   (choose A or B)
+------------------------------------------------------------------
+A) From GitHub
+   1. Open PowerShell and run:
+         winget install -e --id Git.Git
+   2. Close PowerShell, open it again, and run:
+         git clone https://github.com/vj-mazu/maa_creations_lab.git C:\SreeMaa
+
+B) From a pen drive
+   1. On the OLD PC, in the project folder, open PowerShell and run
+      (E: = your pen drive letter):
+         git archive -o E:\SreeMaa.zip HEAD
+   2. On the NEW PC: copy SreeMaa.zip and unzip it to  C:\SreeMaa
+   (Never copy node_modules, .next folders or backend\.env by hand.)
+
+
+------------------------------------------------------------------
+STEP 2 - FIRST-TIME SETUP (installs everything)
+------------------------------------------------------------------
+   1. Open C:\SreeMaa and double-click:   setup-first-time.bat
+   2. If PostgreSQL is not installed, its installer opens:
+        - keep port 5432
+        - choose a password and WRITE IT DOWN
+        - untick "Stack Builder" at the end
+   3. Type that PostgreSQL password when the setup asks.
+   4. Click YES on the Windows permission window (lets phones on the Wi-Fi connect).
+   5. Wait until it says SETUP DONE. The app opens in the browser.
+
+
+------------------------------------------------------------------
+STEP 3 - FIRST LOGIN
+------------------------------------------------------------------
+   Email:     admin@sreemaa.com
+   Password:  admin123
+   It asks for a NEW password at once. Choose your own and remember it.
+   Then: Users & Activity -> Shop details -> fill name, address, phone, GSTIN.
+
+
+------------------------------------------------------------------
+STEP 4 - GOOGLE DRIVE BACKUP (once)
+------------------------------------------------------------------
+   1. Double-click:   setup-google-drive.bat
+   2. A browser opens: sign in with the SHOP's Google account, click Allow.
+   3. It must end with:  "Uploaded to Google Drive ... verified"
+   4. Check drive.google.com -> folder "SreeMaa Backups" has a file.
+
+
+------------------------------------------------------------------
+STEP 5 - (OPTIONAL) BRING THE DATA FROM THE OLD PC
+------------------------------------------------------------------
+   1. OLD PC: in the backend folder run   npm run backup
+      Copy the newest file from backend\backups\  (smc-....dump) to the pen drive.
+   2. NEW PC: put that file in   C:\SreeMaa\backend\backups\
+   3. NEW PC: close the app windows, open PowerShell in C:\SreeMaa\backend and run:
+         scripts\restore.bat backups\smc-YYYY-MM-DD_HHMM.dump
+      (use the real file name). This REPLACES the data on the new PC.
+   4. Log in with the OLD PC's email and password.
+
+
+------------------------------------------------------------------
+STEP 6 - TEST CHECKLIST (tick each one)
+------------------------------------------------------------------
+   [ ] Desktop icon "Sree Maa Billing" (SMC logo) starts the app
+   [ ] Login works, new password works after logout/login
+   [ ] Add a master item (sheet / cover), a customer with rates
+   [ ] Add a job -> total is correct
+   [ ] Take a payment -> more than the pending amount is refused
+   [ ] Make an invoice -> PDF downloads and looks right
+   [ ] Dashboard -> Monthly PDF downloads
+   [ ] Excel export downloads
+   [ ] Phone on the same Wi-Fi opens  http://<PC-IP>:3005
+       (PC-IP: run "ipconfig" in PowerShell, look at IPv4 Address)
+   [ ] Restart the PC, click the desktop icon again -> app and data are there
+   [ ] Next day after 9 PM: a new file in backend\backups AND in Google Drive
+
+
+------------------------------------------------------------------
+DAILY USE
+------------------------------------------------------------------
+   Start:    double-click "Sree Maa Billing" on the desktop.
+             Keep both windows open (the app and the small "Sree Maa backend").
+   Update:   double-click update-app.bat   (GitHub install only)
+             Pen drive install: unzip the new zip over C:\SreeMaa, then start.
+   Backups:  automatic every day 9 PM + every start (PC + Google Drive, newest 30).
+
+
+------------------------------------------------------------------
+IF SOMETHING GOES WRONG
+------------------------------------------------------------------
+   - "PostgreSQL password did not work": use the password chosen in the
+     PostgreSQL installer (user is "postgres").
+   - Phone cannot open the app: PC and phone must be on the same Wi-Fi;
+     run setup-first-time.bat again and click YES on the permission window.
+   - Any red ERROR: take a photo of the black window and send it to the developer.
+==================================================================
