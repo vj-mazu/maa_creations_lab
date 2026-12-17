@@ -133,11 +133,15 @@ if ($test) {
 # ---------------------------------------------------------------- 7. daily backup
 Write-Step "7/8 Daily backup at 9:00 PM"
 $task = "SreeMaaDailyBackup$($tag -replace '\W','')"
-$nodeExe = (Get-Command node).Source
-$cmd = "cmd /c cd /d `"$backend`" && `"$nodeExe`" scripts\backup.mjs >> backups\backup-log.txt 2>&1"
-& schtasks /Create /F /SC DAILY /ST 21:00 /TN $task /TR $cmd | Out-Null
-if ($LASTEXITCODE -eq 0) { Write-Host "Scheduled task '$task' created (backups go to backend\backups)." }
-else { Write-Host "Could not create the daily backup task. Run backend\scripts\schedule-backup.bat as Administrator." -ForegroundColor Yellow }
+$runner = Join-Path $backend "scripts\daily-backup.bat"
+try {
+  $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument ("/c `"" + $runner + "`"")
+  $trigger = New-ScheduledTaskTrigger -Daily -At "21:00"
+  Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Force | Out-Null
+  Write-Host "Scheduled task '$task' created (backups go to backend\backups)."
+} catch {
+  Write-Host "Could not create the daily backup task: $($_.Exception.Message)" -ForegroundColor Yellow
+}
 
 # ---------------------------------------------------------------- 8. shortcut
 Write-Step "8/8 Desktop shortcut"
